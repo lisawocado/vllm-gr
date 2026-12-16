@@ -58,6 +58,7 @@ class GRPlatform(Platform):
     supports_sid_stage_vocab = False
     supports_unconstrained = False
     supports_dynamic_width = False
+    supports_sid_exclusions = False
     #: The fused short-suffix Decode kernel needs NVIDIA Gluon; others use the generic cascade.
     supports_short_suffix_attention = False
     supports_online_trie_reload = False
@@ -124,6 +125,7 @@ class GRPlatform(Platform):
             head_size=None,
             supports_unconstrained=self.supports_unconstrained,
             supports_dynamic_width=self.supports_dynamic_width,
+            supports_sid_exclusions=self.supports_sid_exclusions,
             supports_sid_stage_vocab=self.supports_sid_stage_vocab,
         )
 
