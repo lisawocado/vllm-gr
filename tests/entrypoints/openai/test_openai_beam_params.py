@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from vllm.entrypoints.openai.chat_completion.api_router import router as chat_router
 from vllm.entrypoints.openai.chat_completion.protocol import (
     ChatCompletionRequest,
@@ -176,6 +177,9 @@ def _exercise_http_beam_extension_parameters(chat: bool, explicit_k: bool) -> No
         "custom_count": 7,
         "custom_scale": 0.5,
     }
+    if not chat:  # Only the Completion schema carries the GR list extensions.
+        # null reads as no lists.
+        extra["excluded_sids"] = [[[1, 2, 3], [4, 5, 6]]] if explicit_k else None
     if explicit_k:
         extra.update(dynamic_beam_widths=[4, 2, 1], per_parent_beam_widths=[4, 2, 1])
     payload: dict[str, Any] = {
@@ -199,6 +203,62 @@ def _exercise_http_beam_extension_parameters(chat: bool, explicit_k: bool) -> No
     assert params.result_width == 1
     assert params.dynamic_beam_widths == ([4, 2, 1] if explicit_k else None)
     assert params.per_parent_beam_widths == ([4, 2, 1] if explicit_k else None)
+
+
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize("value", [[[1, 2]], None, [1, "x"]])  # type: ignore[misc]
+def test_completion_xargs_keep_upstream_values_except_excluded_sids(
+    sampling_patch: None, value: Any
+) -> None:
+    """Only excluded_sids nests lists or takes null; other keys keep main's rule."""
+    with pytest.raises(ValidationError, match="vllm_xargs.custom_key must be"):
+        CompletionRequest.model_validate(
+            {"model": "m", "prompt": "hello", "vllm_xargs": {"custom_key": value}}
+        )
+    xargs = {
+        "excluded_sids": [[[1, 2, 3]], None],
+        "trie_ids": [1, 0],
+        "custom_tag": "x",
+        "custom_scale": 0.5,
+    }
+    request = CompletionRequest.model_validate(
+        {"model": "m", "prompt": "hello", "vllm_xargs": xargs}
+    )
+    assert request.vllm_xargs == xargs
+    request = CompletionRequest.model_validate(
+        {"model": "m", "prompt": "hello", "vllm_xargs": {"excluded_sids": None}}
+    )
+    assert request.vllm_xargs == {"excluded_sids": None}
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_chat_beam_refuses_excluded_sids(sampling_patch: None) -> None:
+    """A flat list fits upstream's Chat xargs schema; refuse it rather than ignore it."""
+    from vllm.entrypoints.serve.exception_handling.register import (
+        init_exception_handler,
+    )
+
+    async def handler(request: Any, raw_request: Request) -> None:
+        request.to_beam_search_params(request.max_tokens, {})
+        raise AssertionError("Chat Beam accepted excluded_sids")
+
+    app = FastAPI()
+    app.state.args = SimpleNamespace(log_error_stack=False)
+    app.state.openai_serving_chat = SimpleNamespace(create_chat_completion=handler)
+    app.include_router(chat_router)
+    init_exception_handler(app)
+    payload = {
+        "model": "test-model",
+        "messages": [{"role": "user", "content": "hello"}],
+        "n": 4,
+        "max_tokens": 3,
+        "use_beam_search": True,
+        "vllm_xargs": {"excluded_sids": [1, 2, 3]},
+    }
+    with TestClient(app) as client:
+        response = client.post("/v1/chat/completions", json=payload)
+    assert response.status_code == 400, response.text
+    assert "completions only" in response.json()["error"]["message"]
 
 
 def test_chat_http_handles_replaced_usage_info(

@@ -2,11 +2,19 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
 # Adapted from https://github.com/vllm-project/vllm
 
+from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
+from vllm.exceptions import VLLMValidationError
+
 from vllm_gr.sampling_params import BeamSearchParams
 
 
 def to_beam_search_params(self, max_tokens: int, default_sampling_params: dict) -> BeamSearchParams:
     extra_args = self.vllm_xargs or {}
+    if "excluded_sids" in extra_args and isinstance(self, ChatCompletionRequest):
+        # A flat list passes Chat's xargs schema; refuse it rather than ignore it.
+        raise VLLMValidationError(
+            "excluded_sids is supported on completions only", parameter="vllm_xargs"
+        )
     n = self.n if self.n is not None else 1
     if (temperature := self.temperature) is None:
         temperature = default_sampling_params.get(
