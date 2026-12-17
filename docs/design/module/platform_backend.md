@@ -118,6 +118,11 @@ the Worker. Engine configuration publishes the selected platform's
 `additional_config`. This record lets a remote frontend enforce
 portable budgets and capabilities without loading the device plugin. SID stage
 vocabulary support is an explicit capability; a device name does not grant it.
+Per-request `excluded_sids` support is the `supports_sid_exclusions` class
+capability, which the base limits publish only while `gr.enable_sid_exclusions`
+is on; a platform that adds enforcement sets the attribute and inherits the
+opt-in. Shared admission then checks every list's SID width and vocabulary, so
+the platform's request hook checks only what its own kernels need.
 EngineCore validates the
 selected platform's device-specific request rules before allocating work.
 Admission reads the published `vllm_gr_limits` snapshot on remote frontends.
