@@ -732,6 +732,80 @@ def test_excluded_sids_xargs_must_be_nested_per_prompt(
 
 
 @pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize(  # type: ignore[misc]
+    "body,message",
+    [
+        ({"excluded_sids": [[_SID]]}, "send excluded_sids inside vllm_xargs"),
+        ({"sid_exclusions": [[_SID]]}, "'sid_exclusions' is not a request field"),
+        # Case, "-" and "_" are ignored.
+        ({"vllm_xargs": {"Excluded-SIDs": _SID}}, "vllm_xargs key 'Excluded-SIDs'"),
+        # The verb form is a near miss of the real key.
+        (
+            {"vllm_xargs": {"exclude_sids": _SID}},
+            "vllm_xargs key 'exclude_sids' is not supported; the key is 'excluded_sids'",
+        ),
+        # An SDK's extra_body pasted into the JSON body.
+        (
+            {"extra_body": {"vllm_xargs": {"excluded_sids": [[_SID]]}}},
+            "send vllm_xargs.excluded_sids at the top level",
+        ),
+        # Keys this long are never normalized, and a message shows only their start.
+        ({"vllm_xargs": {"exclude_sid" + "_" * 100_000: _SID}}, None),
+        ({"k" * 100_000: {"excluded_sids": [[_SID]]}}, f"'{'k' * 64}...' is not a request field"),
+        ({"exclude_tokens": 1, "vllm_xargs": {"exclude": _SID, "sid_prefix": "x"}}, None),
+        ({"extra_body": {"vllm_xargs": {"temperature": 1}}, "vllm_xargs": None}, None),
+    ],
+)
+def test_misplaced_excluded_sids_are_refused_other_unknown_keys_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    make_serving: Callable[..., _BatchSelf],
+    delegate: list[Any],
+    body: dict[str, Any],
+    message: str | None,
+) -> None:
+    from vllm.entrypoints.openai.completion.protocol import CompletionRequest
+
+    from vllm_gr.entrypoints.openai.protocol import to_beam_search_params
+
+    monkeypatch.setattr(CompletionRequest, "to_beam_search_params", to_beam_search_params)
+    body = {"model": "m", "prompt": ["a", "b"], "use_beam_search": True, **body}
+    request = CompletionRequest.model_validate(body)
+    serving = make_serving(engine_inputs=[0, 1])
+    response = asyncio.run(create_completion_batch_dispatch(serving, request))
+    if message is None:
+        assert response == "response-for-2"
+        return
+    assert response == "error-response" and not delegate
+    assert serving.error[1]["status_code"] == 400 and message in serving.error[0]
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_guard_passes_excluded_sids_and_names_it_for_its_verb_form() -> None:
+    from vllm_gr.entrypoints.openai.protocol import misplaced_excluded_sids
+
+    sids = [[_SID]]
+    assert misplaced_excluded_sids(None, {"excluded_sids": sids}) is None
+    assert misplaced_excluded_sids({"exclude_sids": sids}, None) == (
+        "'exclude_sids' is not a request field; send excluded_sids inside vllm_xargs"
+    )
+
+
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize(  # type: ignore[misc]
+    "body", [{"excluded_sids": [[_SID]]}, {"vllm_xargs": {"exclude_sids": _SID}}]
+)
+def test_sampling_completions_leave_excluded_sids_like_keys_to_upstream(
+    make_serving: Callable[..., _BatchSelf], delegate: list[Any], body: dict[str, Any]
+) -> None:
+    from vllm.entrypoints.openai.completion.protocol import CompletionRequest
+
+    request = CompletionRequest.model_validate({"model": "m", "prompt": ["a", "b"], **body})
+    serving = make_serving(engine_inputs=[0, 1])
+    assert asyncio.run(create_completion_batch_dispatch(serving, request)) == "original"
+    assert delegate == [request]
+
+
+@pytest.mark.l1  # type: ignore[misc]
 def test_fallback_carries_each_prompts_record(
     monkeypatch: pytest.MonkeyPatch,
     make_serving: Callable[..., _BatchSelf],

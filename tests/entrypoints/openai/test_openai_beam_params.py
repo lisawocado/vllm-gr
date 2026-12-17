@@ -235,9 +235,25 @@ def test_completion_xargs_keep_upstream_values_except_excluded_sids(
 
 
 @pytest.mark.l1  # type: ignore[misc]
+def test_completion_xargs_name_excluded_sids_for_a_nested_near_miss(
+    sampling_patch: None,
+) -> None:
+    """A nested list under a misspelled key is refused with the real key's name."""
+    with pytest.raises(ValidationError, match="the key is 'excluded_sids'"):
+        CompletionRequest.model_validate(
+            {"model": "m", "prompt": "hello", "vllm_xargs": {"exclude_sids": [[[1, 2, 3]]]}}
+        )
+
+
+@pytest.mark.l1  # type: ignore[misc]
 @pytest.mark.parametrize("beam", [True, False])  # type: ignore[misc]
-def test_chat_refuses_excluded_sids(sampling_patch: None, beam: bool) -> None:
-    """A flat list fits upstream's Chat xargs schema; refuse it rather than ignore it,
+@pytest.mark.parametrize(  # type: ignore[misc]
+    "field", [{"vllm_xargs": {"excluded_sids": [1, 2, 3]}}, {"excluded_sids": [[1, 2, 3]]}]
+)
+def test_chat_refuses_excluded_sids(
+    sampling_patch: None, beam: bool, field: dict[str, Any]
+) -> None:
+    """Chat cannot apply a list, in vllm_xargs or top level; refuse it rather than ignore it,
     with or without Beam."""
     from vllm.entrypoints.serve.exception_handling.register import (
         init_exception_handler,
@@ -262,14 +278,16 @@ def test_chat_refuses_excluded_sids(sampling_patch: None, beam: bool) -> None:
         "n": 4,
         "max_tokens": 3,
         "use_beam_search": beam,
-        "vllm_xargs": {"excluded_sids": [1, 2, 3]},
+        **field,
     }
     with TestClient(app) as client:
         response = client.post("/v1/chat/completions", json=payload)
     assert response.status_code == 400, response.text
     assert "completions only" in response.json()["error"]["message"]
     # Other Chat requests keep upstream's parameters, and the startup check sees the wrapper.
-    plain = ChatCompletionRequest.model_validate({**payload, "vllm_xargs": None})
+    plain = ChatCompletionRequest.model_validate(
+        {key: value for key, value in payload.items() if key not in field}
+    )
     assert plain.to_sampling_params(3, {}).max_tokens == 3
     assert validate_sampling_patch() is None
     ChatCompletionRequest.to_sampling_params = ChatCompletionRequest.to_sampling_params.__wrapped__

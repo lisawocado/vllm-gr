@@ -281,6 +281,8 @@ def _upstream_values_except_excluded_sids(xargs: dict[str, Any]) -> dict[str, An
     """Hold every key but excluded_sids to the scalar or integer-list form."""
     from pydantic import ValidationError
 
+    from vllm_gr.entrypoints.openai.protocol import misplaced_excluded_sids
+
     for key, value in xargs.items():
         if key == "excluded_sids":
             continue
@@ -288,7 +290,8 @@ def _upstream_values_except_excluded_sids(xargs: dict[str, Any]) -> dict[str, An
             xargs[key] = _upstream_xargs_value().validate_python(value)
         except ValidationError:
             raise ValueError(
-                f"vllm_xargs.{key} must be a string, a number or a list of integers"
+                misplaced_excluded_sids(None, {key: value})
+                or f"vllm_xargs.{key} must be a string, a number or a list of integers"
             ) from None
     return xargs
 

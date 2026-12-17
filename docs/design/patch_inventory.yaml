@@ -75,7 +75,7 @@ patches:
   contract: beam_search adapts upstream callers exclusively to the GR implementation; Completion vllm_xargs keeps
     every key to scalars or integer lists except excluded_sids, which nests one list per prompt or is null (read as
     absent) and whose elements its reader checks; Chat's to_beam_search_params and to_sampling_params refuse
-    excluded_sids
+    excluded_sids, nested or top level, and the misplaced keys that Beam completions refuse
   removal_condition: upstream exposes grouped-Beam serving and sampling extension points
 - id: GR-PATCH-005
   scope: core

@@ -50,7 +50,9 @@ To keep SIDs out of the results, add `excluded_sids` to `vllm_xargs` with one
 list per prompt, also for a single prompt. Each SID is three global token IDs.
 The server needs CUDA, a constraint table and `gr.enable_sid_exclusions: true`;
 otherwise the request is refused with a 400. gRPC requests cannot carry the
-field.
+field. A top-level `excluded_sids` or `sid_exclusions`, a near-miss key in
+`vllm_xargs` such as `exclude_sids`, or an `extra_body` object holding one gets
+a 400 instead of being ignored.
 
 ```bash
 curl --fail-with-body http://127.0.0.1:8000/v1/completions \
