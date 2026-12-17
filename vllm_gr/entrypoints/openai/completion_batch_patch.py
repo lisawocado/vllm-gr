@@ -245,7 +245,9 @@ async def _decline(
     return await _delegate_completion(serving, request, raw_request, exclusions)
 
 
-def _excluded_sids_per_prompt(request, *, supported: bool) -> list[np.ndarray | None] | None:
+def _excluded_sids_per_prompt(
+    request, *, supported: bool, vocab_size: int | None = None
+) -> list[np.ndarray | None] | None:
     """Normalize each prompt's SIDs from ``vllm_xargs``.
 
     The value holds one list per prompt, also for a single prompt; null means no list.
@@ -260,7 +262,9 @@ def _excluded_sids_per_prompt(request, *, supported: bool) -> list[np.ndarray | 
     ):
         raise BeamSearchRequestError("excluded_sids must contain one list per prompt")
     return [
-        normalize_excluded_sids(entry, prompt_index=index, supported=supported)
+        normalize_excluded_sids(
+            entry, prompt_index=index, supported=supported, vocab_size=vocab_size
+        )
         for index, entry in enumerate(value)
     ]
 
@@ -323,9 +327,12 @@ async def create_completion_batch_dispatch(
         # Converted only once the batch size is known to be served.
         try:
             # Every route below, including the per-prompt fallback, reuses these arrays.
+            vllm_config = self.engine_client.vllm_config
+            supported = beam_limits(vllm_config).supports_sid_exclusions
             exclusions = _excluded_sids_per_prompt(
                 request,
-                supported=beam_limits(self.engine_client.vllm_config).supports_sid_exclusions,
+                supported=supported,
+                vocab_size=int(vllm_config.model_config.get_vocab_size()) if supported else None,
             )
         except BeamSearchRequestError as error:
             return self.create_error_response(

@@ -1494,6 +1494,50 @@ def test_excluded_sids_attach_per_prompt_in_order(online: bool) -> None:
 
 
 @pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize("as_array", [False, True])  # type: ignore[misc]
+def test_normalize_excluded_sids_checks_the_vocabulary_by_position_as_sent(
+    as_array: bool,
+) -> None:
+    def sent(rows: list[list[int]]) -> Any:
+        return np.array(rows, dtype=np.int32) if as_array else rows
+
+    # Sent out of canonical order; the entry at position 1 is the first one outside [0, 6).
+    value = sent([[3, 0, 0], [1, 2, 9], [0, 0, 7]])
+    expected = r"^excluded_sids\[1\]\[1\] has token 9, outside the model vocabulary \[0, 6\)$"
+    with pytest.raises(BeamSearchRequestError, match=expected):
+        normalize_excluded_sids(value, prompt_index=1, vocab_size=6)
+    # A canonical array is checked too, and the first offending token is named.
+    canonical = sent([[0, 1, 2], [0, 6, 7]])
+    with pytest.raises(BeamSearchRequestError, match=r"\[1\] has token 6, outside .* \[0, 6\)"):
+        normalize_excluded_sids(canonical, prompt_index=0, vocab_size=6)
+    kept = normalize_excluded_sids(sent([[5, 5, 5], [0, 0, 0]]), prompt_index=0, vocab_size=6)
+    assert kept.shape == (2, 3)
+    # Without a vocabulary, and for the existing range check, nothing changes.
+    assert normalize_excluded_sids(value, prompt_index=1) is not None
+    with pytest.raises(BeamSearchRequestError, match=r"\[0\] " + _OUTSIDE):
+        normalize_excluded_sids(sent([[-1, 0, 0], [1, 2, 9]]), prompt_index=1, vocab_size=6)
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_excluded_sids_vocabulary_error_names_the_callers_prompt() -> None:
+    engine = _make_engine()
+    engine.vllm_config.additional_config["vllm_gr_limits"]["supports_sid_exclusions"] = True
+    engine.vllm_config.model_config.get_vocab_size = lambda: 6
+    message = r"^excluded_sids\[1\]\[1\] has token 9, outside the model vocabulary \[0, 6\)$"
+    with pytest.raises(BeamSearchRequestError, match=message):
+        _prepare_with_exclusions(
+            engine, _TWO_PROMPTS, False, excluded_sids=[[(1, 2, 0)], [(0, 0, 1), (1, 9, 0)]]
+        )
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_no_exclusions_do_not_read_the_vocabulary() -> None:
+    engine = _make_engine()
+    engine.vllm_config.model_config.get_vocab_size = Mock(side_effect=AssertionError)
+    _prepare_with_exclusions(engine, _TWO_PROMPTS, False, excluded_sids=None)
+
+
+@pytest.mark.l1  # type: ignore[misc]
 @pytest.mark.parametrize(  # type: ignore[misc]
     "value,message",
     [

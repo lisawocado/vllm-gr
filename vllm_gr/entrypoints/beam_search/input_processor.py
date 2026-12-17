@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import time
-from contextlib import suppress
 from copy import copy
 from itertools import chain
 from typing import Any
@@ -266,12 +265,24 @@ def _bad_sid(value: Any, label: str) -> str:
     )
 
 
+def _check_sid_vocab(rows: np.ndarray, label: str, vocab_size: int) -> None:
+    """Name the first entry as sent that holds a token outside the model vocabulary."""
+    outside = rows >= vocab_size
+    if outside.any():
+        position = int(outside.any(axis=1).argmax())
+        token = int(rows[position][outside[position]][0])
+        raise BeamSearchRequestError(
+            f"{label}[{position}] has token {token}, outside the model vocabulary [0, {vocab_size})"
+        )
+
+
 def normalize_excluded_sids(
-    value: Any, *, prompt_index: int, supported: bool = True
+    value: Any, *, prompt_index: int, supported: bool = True, vocab_size: int | None = None
 ) -> np.ndarray | None:
     """Return one prompt's SIDs as canonical rows (see ``canonical_sids``), or None.
 
     The platform capability and the entry count as sent are checked before any conversion.
+    A ``vocab_size`` also refuses tokens at or above it, naming the entry as sent.
     """
     label = f"excluded_sids[{prompt_index}]"
     if value is None or (isinstance(value, (list, tuple)) and not value):
@@ -295,8 +306,13 @@ def normalize_excluded_sids(
         )
     # Exact type: subclasses such as masked arrays become plain arrays below.
     if type(value) is np.ndarray and value.dtype == np.int32 and value.flags.c_contiguous:
-        with suppress(ValueError):  # not canonical: the general path names the problem
+        try:
             check_canonical_sids(value)
+        except ValueError:
+            pass  # not canonical: the general path names the problem
+        else:
+            if vocab_size is not None:
+                _check_sid_vocab(value, label, vocab_size)
             return value.copy()
     # Row shapes first, so a malformed list never builds a large array.
     if not isinstance(value, np.ndarray) and any(
@@ -317,12 +333,15 @@ def normalize_excluded_sids(
     ):
         raise BeamSearchRequestError(_bad_sid(value, label))
     try:
-        return canonical_sids(rows)
+        canonical = canonical_sids(rows)
     except ValueError:
         position = int(((rows < 0) | (rows >= SID_TOKEN_LIMIT)).any(axis=1).argmax())
         raise BeamSearchRequestError(
             f"{label}[{position}] has a token outside [0, {SID_TOKEN_LIMIT})"
         ) from None
+    if vocab_size is not None:
+        _check_sid_vocab(rows, label, vocab_size)  # rows keep the order the client sent
+    return canonical
 
 
 def _create_batch_request(
@@ -344,6 +363,11 @@ def _create_batch_request(
     ):
         raise BeamSearchRequestError("excluded_sids must contain one entry per prompt")
     supported = excluded_sids is None or beam_limits(vllm_config).supports_sid_exclusions
+    vocab_size = (
+        int(vllm_config.model_config.get_vocab_size())
+        if excluded_sids is not None and supported
+        else None
+    )
     if trie_ids is None:
         trie_ids = (0,) * len(engine_requests)
     if (
@@ -432,7 +456,10 @@ def _create_batch_request(
                     None
                     if excluded_sids is None
                     else normalize_excluded_sids(
-                        excluded_sids[index], prompt_index=index, supported=supported
+                        excluded_sids[index],
+                        prompt_index=index,
+                        supported=supported,
+                        vocab_size=vocab_size,
                     )
                 ),
             )
