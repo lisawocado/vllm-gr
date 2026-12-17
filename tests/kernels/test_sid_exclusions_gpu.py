@@ -4,7 +4,8 @@
 """The step-2 SID exclusion kernels around the real select ops, against the numpy oracle.
 
 Each case runs the runner's sequence on a realistic window: mask, the unchanged
-select op (the table op through ``select_out_unchecked`` at step 2), rescore.
+select op (the table op through ``select_out_unchecked`` at step 2, or the
+unconstrained op), rescore.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from tests.helpers.sid_exclusion_oracle import oracle_step2
 from vllm_gr.constraints.backend import ConstraintMetadata
 from vllm_gr.constraints.scoring import INVALID_LOGIT
 from vllm_gr.ops.cuda import sid_exclusions as ops
+from vllm_gr.ops.cuda import unconstrained_topk_mcap as mcap
 from vllm_gr.ops.cuda.sid_exclusions import (
     SID_TOKEN_BITS,
     SidExclusionTable,
@@ -31,10 +33,11 @@ from vllm_gr.ops.cuda.sid_exclusions import (
     Step2Mask,
     empty_step2_mask,
     mask_sid_exclusions_,
+    no_step2_catalog,
     rescore_sid_exclusions_,
 )
 
-# test_real_ops_match_oracle runs one top_k and temperature per dtype at L2 and the rest
+# test_real_ops_match_oracle runs one top_k and temperature per op and dtype at L2 and the rest
 # of its matrix at L4 (tests/level_inventory.json); every other test here is L2.
 pytestmark = [
     pytest.mark.gpu_test,
@@ -109,22 +112,26 @@ def table_backend() -> Iterator[Any]:
 
 @dataclass(frozen=True)
 class _Case:
+    op: str  # "table", or the unconstrained op's "i64" or "flash" path
     logits: torch.Tensor  # [rows, cols] window; column 0 is global token `offset`
     prefixes: torch.Tensor  # int32 [rows, 3]
     row_prompts: torch.Tensor  # int32 [rows]
     temperatures: torch.Tensor  # float32 [rows], [1], or empty for 1.0
     excluded_sids: list[np.ndarray | None]
-    legal: np.ndarray  # bool [rows, cols]: catalog children
+    legal: np.ndarray  # bool [rows, cols]: catalog children (unconstrained: the finite logits)
     offset: int
     top_k: int
 
 
 def _case(
-    *, dtype: torch.dtype = torch.float32, top_k: int = 128, temperature: str = "per_row"
+    op: str, *, dtype: torch.dtype = torch.float32, top_k: int = 128, temperature: str = "per_row"
 ) -> _Case:
-    """The table op reads the window at offset 1,000."""
+    """Table mode reads the window at offset 1,000; unconstrained mode the whole vocabulary.
+
+    Unconstrained, a catalog row's other columns are -inf, so the op leaves slots invalid.
+    """
     children, lists = _world()
-    offset = _OFFSET
+    offset = _OFFSET if op == "table" else 0
     rows = [prefix for prompt in _ROWS for prefix in prompt]
     prefixes = np.zeros((len(rows), 3), dtype=np.int64)
     prefixes[:, :2] = [_PREFIXES[p or 0] for p in rows]
@@ -135,9 +142,12 @@ def _case(
     for row, p in enumerate(rows):
         if p is not None:
             legal[row, children[p]] = True
-    choices = [0.0, 0.5, 1.0, 1.7]
+            logits[row, ~legal[row]] = logits[row, ~legal[row]] if op == "table" else -np.inf
+    legal = legal if op == "table" else np.isfinite(logits)
+    choices = [0.0, 1.0] if op == "flash" else [0.0, 0.5, 1.0, 1.7]
     temperatures = {"shared": choices[-1:], "per_row": rng.choice(choices, len(rows))}[temperature]
     return _Case(
+        op,
         torch.from_numpy(logits).to(device=_DEVICE, dtype=dtype),
         torch.tensor(prefixes, dtype=torch.int32, device=_DEVICE),
         torch.tensor(np.repeat(np.arange(len(_ROWS)), 4), dtype=torch.int32, device=_DEVICE),
@@ -158,15 +168,31 @@ def _select(case: _Case, logits: torch.Tensor, backend: Any) -> tuple[torch.Tens
         torch.empty((rows, case.top_k), dtype=torch.bool, device=_DEVICE),
         torch.empty(rows, dtype=torch.int32, device=_DEVICE),
     )
-    backend.select_out_unchecked(
-        logits,
-        ConstraintMetadata(case.prefixes, case.temperatures, 0, case.top_k),
-        out_token_ids=out[0],
-        out_logprobs=out[1],
-        out_valid_mask=out[2],
-        out_valid_counts=out[3],
-        device_step=torch.full((1,), 2, dtype=torch.int32, device=_DEVICE),
-        specialize_steps=True,
+    if case.op == "table":
+        backend.select_out_unchecked(
+            logits,
+            ConstraintMetadata(case.prefixes, case.temperatures, 0, case.top_k),
+            out_token_ids=out[0],
+            out_logprobs=out[1],
+            out_valid_mask=out[2],
+            out_valid_counts=out[3],
+            device_step=torch.full((1,), 2, dtype=torch.int32, device=_DEVICE),
+            specialize_steps=True,
+        )
+        return out
+    flash = case.op == "flash"
+    scratch = mcap.allocate_mcap_topk_scratch(
+        rows,
+        _COLS,
+        case.top_k,
+        _DEVICE,
+        select=case.op,
+        flash_logits=mcap.allocate_flash_logits(rows, _COLS, logits.dtype, _DEVICE)
+        if flash
+        else None,
+    )
+    mcap.unconstrained_topk_mcap_out(
+        logits, case.temperatures, case.top_k, scratch, *out, unit_temperature=flash
     )
     return out
 
@@ -192,6 +218,7 @@ def _run(
             case.row_prompts,
             case.temperatures,
             vocab_offset=case.offset,
+            poison_non_finite=case.op == "table",
             out=step2,
         )
     out = _select(case, logits, backend)
@@ -208,7 +235,11 @@ def _run(
             temperatures=case.temperatures,
             vocab_offset=case.offset,
             prefixes=case.prefixes,
-            catalog=Step2Catalog(*backend.tables()[3:], _VOCAB, None),
+            catalog=(
+                Step2Catalog(*backend.tables()[3:], _VOCAB, None)
+                if case.op == "table"
+                else no_step2_catalog(_DEVICE)
+            ),
         )
     return logits, step2, selected, out
 
@@ -263,7 +294,7 @@ def _assert_matches_oracle(
         case.temperatures.cpu().numpy() if case.temperatures.numel() else 1.0,
         case.top_k,
         vocab_offset=case.offset,
-        legal_children=case.legal,
+        legal_children=case.legal if case.op == "table" else None,
     )
     rows = np.setdiff1d(np.arange(len(want_counts)), nan_rows)
     np.testing.assert_array_equal(valid.sum(1).numpy()[rows], want_counts[rows])
@@ -289,13 +320,32 @@ def _assert_matches_oracle(
 @pytest.mark.parametrize("temperature", ["shared", "per_row"])
 @pytest.mark.parametrize("top_k", [1, 128, 256])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("op", ["table", "i64", "flash"])
 def test_real_ops_match_oracle(
-    table_backend: Any, dtype: torch.dtype, top_k: int, temperature: str
+    monkeypatch: pytest.MonkeyPatch,
+    table_backend: Any,
+    op: str,
+    dtype: torch.dtype,
+    top_k: int,
+    temperature: str,
 ) -> None:
     if dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
         pytest.skip("bf16 is unsupported on this device")
-    case = _case(dtype=dtype, top_k=top_k, temperature=temperature)
+    flash: list[Any] = []
+    if op == "flash":
+        if mcap.allocate_flash_logits(1, 1, dtype, _DEVICE) is None:
+            pytest.skip("FlashInfer Top-K is unavailable on this device")
+        real = mcap._flash_topk_out
+
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            flash.append(real(*args, **kwargs))
+            return flash[-1]
+
+        monkeypatch.setattr(mcap, "_flash_topk_out", spy)
+    case = _case(op, dtype=dtype, top_k=top_k, temperature=temperature)
     logits, step2, selected, out = _run(case, table_backend)
+    # The FlashInfer path ran, rather than falling back to i64.
+    assert all(result is not None for result in flash) and len(flash) == (op == "flash")
 
     # The mask hides exactly the listed children inside the window and sums them per row.
     banned, lengths = _expected_mask(case)
@@ -318,17 +368,21 @@ def test_real_ops_match_oracle(
         assert torch.equal(got[case.row_prompts == 1], single[case.row_prompts == 1])
     # Prompt 2 bans every child of prefix 1, so its rows 8 and 9 offer nothing.
     assert not bool(out[2][8:10].any())
-    # The table op keeps masked legal children as -inf picks; the rescore clears them.
-    assert bool((selected[2] & ~out[2]).any())
+    if op == "table":
+        # The table op keeps masked legal children as -inf picks; the rescore clears them.
+        assert bool((selected[2] & ~out[2]).any())
 
 
 @pytest.mark.l2
 @pytest.mark.parametrize("where", ["banned", "kept"])
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), 100.0])
-def test_one_extreme_logit_in_a_listing_row(table_backend: Any, value: float, where: str) -> None:
-    """The table op turns a NaN or +inf logit into a NaN row, with or without the list. A
-    dominant banned logit takes softplus's linear branch."""
-    case = _case(top_k=8)
+@pytest.mark.parametrize("op", ["table", "i64"])
+def test_one_extreme_logit_in_a_listing_row(
+    table_backend: Any, op: str, value: float, where: str
+) -> None:
+    """The table op turns a NaN or +inf logit into a NaN row, with or without the list; the
+    unconstrained op drops it. A dominant banned logit takes softplus's linear branch."""
+    case = _case(op, top_k=8)
     banned, _ = _expected_mask(case)
     row = _GROUP_4096
     candidates = np.flatnonzero(
@@ -338,7 +392,7 @@ def test_one_extreme_logit_in_a_listing_row(table_backend: Any, value: float, wh
     logits = case.logits.clone()
     logits[row, column] = value
     _, step2, selected, out = _run(replace(case, logits=logits), table_backend)
-    poisoned = not math.isfinite(value)
+    poisoned = op == "table" and not math.isfinite(value)
     if poisoned:
         # The op alone on the unmasked logits surfaces the row the same way: every pick NaN.
         _, alone, kept, _ = _select(case, logits, table_backend)
@@ -368,7 +422,7 @@ def test_dead_legal_row_with_a_list_still_signals_the_merge(
     ("last") banned picks crowd it out. The rescore then puts that child back."""
     row = _GROUP_129
     order = _table_order(table_backend, _PREFIXES[2])
-    case = _also_banning(_case(top_k=top_k), 2, _PREFIXES[2], order[0])
+    case = _also_banning(_case("table", top_k=top_k), 2, _PREFIXES[2], order[0])
     banned, _ = _expected_mask(case)
     legal = order[~banned[row, order]]
     logits = case.logits.clone()
@@ -406,7 +460,7 @@ def test_dead_legal_row_with_a_list_still_signals_the_merge(
 
 @pytest.mark.l2
 def test_launchers_do_not_sync_with_the_host(table_backend: Any) -> None:
-    case = _case(dtype=torch.bfloat16)
+    case = _case("table", dtype=torch.bfloat16)
     _run(case, table_backend)  # compiles every kernel
     torch.accelerator.synchronize()
 
@@ -441,7 +495,8 @@ def _first_rows(case: _Case, rows: int) -> _Case:
 def test_prewarm_leaves_nothing_to_compile(
     monkeypatch: pytest.MonkeyPatch, table_backend: Any
 ) -> None:
-    """After prewarm_sid_exclusions, no row count, Top-K, temperature form or list compiles."""
+    """After prewarm_sid_exclusions, no row count, Top-K, temperature form or list compiles,
+    around either op."""
     from triton.runtime import JITFunction
 
     for name in ("_mask_sid_exclusions_kernel", "_rescore_sid_exclusions_kernel"):
@@ -455,17 +510,23 @@ def test_prewarm_leaves_nothing_to_compile(
     dtypes = [torch.float32, torch.float16]
     if torch.cuda.is_bf16_supported():
         dtypes.append(torch.bfloat16)
-    ops.prewarm_sid_exclusions(_DEVICE, logits_dtypes=dtypes)
+    ops.prewarm_sid_exclusions(_DEVICE, logits_dtypes=dtypes, poison_values=(True, False))
 
     def unexpected_compile(*args: Any, **kwargs: Any) -> None:
         pytest.fail("a SID exclusion kernel compiled after prewarm")
 
     for name in ("_mask_sid_exclusions_kernel", "_rescore_sid_exclusions_kernel"):
         monkeypatch.setattr(getattr(ops, name), "_do_compile", unexpected_compile)
-    for dtype in dtypes:
-        for top_k, temperature, rows in ((1, "shared", 16), (128, "per_row", 7), (256, None, 4)):
-            case = _case(dtype=dtype, top_k=top_k, temperature=temperature or "shared")
-            if temperature is None:
-                case = replace(case, temperatures=case.temperatures[:0])
-            _run(_first_rows(case, rows), table_backend)
+    for op in ("table", "i64"):
+        for dtype in dtypes:
+            for top_k, temperature, rows in (
+                (1, "shared", 16),
+                (128, "per_row", 7),
+                (256, None, 4),
+            ):
+                case = _case(op, dtype=dtype, top_k=top_k, temperature=temperature or "shared")
+                if temperature is None and op == "table":
+                    # Only the table op reads absent temperatures as 1.0.
+                    case = replace(case, temperatures=case.temperatures[:0])
+                _run(_first_rows(case, rows), table_backend)
     torch.accelerator.synchronize()

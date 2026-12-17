@@ -138,6 +138,7 @@ def test_sid_exclusions_are_a_cuda_opt_in() -> None:
 
 _ON = {"enable_sid_exclusions": True}
 _UNCONSTRAINED = {"constraint": ConstraintConfig(ConstraintMode.NONE)}
+_FREE = _ON | _UNCONSTRAINED
 
 
 def _cuda_config(gr: GRConfig, vocab: int) -> Any:
@@ -154,6 +155,14 @@ def _admit(config: Any, request: Any) -> None:
         validate_gr_device_config(config, request)
 
 
+def _steps(max_tokens: int, capacity: int) -> str:
+    return (
+        r"^excluded_sids needs 3-token SIDs: the request must use max_tokens=3, not counting "
+        r"begin/end tokens \(5 counting both\), and gr.max_decode_steps must be at least 3; "
+        f"got max_tokens={max_tokens} without begin/end tokens, gr.max_decode_steps={capacity}$"
+    )
+
+
 @pytest.mark.parametrize(  # type: ignore[misc]
     ("settings", "vocab", "max_tokens", "sids", "error"),
     [
@@ -162,12 +171,25 @@ def _admit(config: Any, request: Any) -> None:
         (_ON, 6, 3, [[1, 4, 5]], None),
         (_ON, 2**21 - 1, 3, [[0, 0, 2**21 - 2]], None),
         ({}, 6, 3, [[1, 4, 3]], r"^excluded_sids is not .* \(gr\.enable_sid_exclusions\)$"),
-        (_ON | _UNCONSTRAINED, 6, 3, [[1, 4, 3]], "requires constraint_mode: table"),
-        (_ON, 6, 4, [[1, 4, 3]], "excluded_sids needs 3-token SIDs; this request generates 4"),
+        # Without a catalog, step 2 holds a SID's last token only in a 3-token request.
+        (_FREE, 6, 3, [[1, 4, 3]], None),
+        (_FREE | {"beam_max_decode_steps": 6}, 6, 4, [[1, 4, 3]], _steps(4, 6)),
+        (
+            _FREE | {"beam_max_decode_steps": 2},
+            6,
+            3,
+            [[1, 4, 3]],
+            r"^excluded_sids on CUDA needs gr\.max_decode_steps of at least 3; it is 2$",
+        ),
         (_ON, 6, 3, [[1, 4]], r"^excluded_sids for prompt 1 has 2 tokens per SID, not 3$"),
         (_ON, 2**21, 3, [[1, 4, 3]], "at most 2097151 tokens; this model has 2097152"),
-        (_ON, 6, 3, [[1, 4, 3], [1, 9, 0]], r"^excluded_sids SID \[1, 9, 0\] has token 9, outside"),
-        (_ON, 6, 3, [[6, 0, 0]], r"^excluded_sids SID \[6, 0, 0\] has token 6, .* \[0, 6\)$"),
+        (
+            _ON,
+            6,
+            3,
+            [[1, 4, 3], [1, 6, 0]],
+            r"^excluded_sids SID \[1, 6, 0\] has token 6, .* \[0, 6\)$",
+        ),
     ],
 )
 def test_cuda_admits_excluded_sids_only_where_the_runner_enforces_them(
@@ -190,7 +212,6 @@ def test_cuda_admits_excluded_sids_only_where_the_runner_enforces_them(
 @pytest.mark.parametrize(  # type: ignore[misc]
     ("settings", "vocab", "deployment_reason"),
     [
-        (_ON | _UNCONSTRAINED, 6, "constraint_mode: table"),
         (_ON, 2**21, "at most 2097151 tokens"),
         (_ON | {"beam_max_decode_steps": 2}, 6, "gr.max_decode_steps of at least 3; it is 2"),
     ],
@@ -209,7 +230,7 @@ def test_cuda_advertises_lists_only_where_the_deployment_can_enforce_them() -> N
     for settings, vocab, advertised in (
         ({}, 6, False),
         (_ON, 6, True),
-        (_ON | _UNCONSTRAINED, 6, False),
+        (_ON | _UNCONSTRAINED, 6, True),
         (_ON, 2**21, False),
         (_ON | {"beam_max_decode_steps": 2}, 6, False),
     ):
@@ -223,7 +244,7 @@ def test_cuda_advertises_lists_only_where_the_deployment_can_enforce_them() -> N
     [
         ({}, 2**22, None),
         (_ON, 2**21 - 1, None),
-        (_ON | _UNCONSTRAINED, 6, "constraint_mode is not table"),
+        (_ON | _UNCONSTRAINED, 6, None),
         (_ON, 2**21, "the model vocabulary has 2097152 tokens, more than 2097151"),
         (_ON | {"beam_max_decode_steps": 2}, 6, "gr.max_decode_steps=2 is below 3"),
     ],

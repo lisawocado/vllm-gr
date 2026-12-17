@@ -24,14 +24,12 @@ logger = init_logger(__name__)
 
 def sid_exclusions_unusable(config: VllmConfig) -> str | None:
     """Why admission would refuse every list although the operator opted in, or ``None``."""
-    from vllm_gr.config import ConstraintMode, GRConfig
+    from vllm_gr.config import GRConfig
     from vllm_gr.ops.cuda.sid_exclusions import SID_TOKEN_BITS
 
     gr = GRConfig.from_vllm_config(config)
     if not gr.enable_sid_exclusions:
         return None
-    if gr.constraint_config.mode is not ConstraintMode.TABLE:
-        return "constraint_mode is not table"
     vocab, limit = int(config.model_config.get_vocab_size()), (1 << SID_TOKEN_BITS) - 1
     if vocab > limit:
         return f"the model vocabulary has {vocab} tokens, more than {limit}"
@@ -46,7 +44,7 @@ def validate_sid_exclusions(config: VllmConfig, request: BeamBatchRequest) -> No
     Unless the deployment can never enforce a list, ``validate_gr_device_config`` has already
     checked the request length, SID width and model vocabulary.
     """
-    from vllm_gr.config import ConstraintMode, GRConfig
+    from vllm_gr.config import GRConfig
     from vllm_gr.ops.cuda.sid_exclusions import SID_TOKEN_BITS
     from vllm_gr.v1.beam.admission import (
         SID_EXCLUSIONS_UNAVAILABLE,
@@ -60,8 +58,6 @@ def validate_sid_exclusions(config: VllmConfig, request: BeamBatchRequest) -> No
     gr = GRConfig.from_vllm_config(config)
     if not gr.enable_sid_exclusions:
         raise GRDeviceRequestError(SID_EXCLUSIONS_UNAVAILABLE)
-    if gr.constraint_config.mode is not ConstraintMode.TABLE:
-        raise GRDeviceRequestError("excluded_sids on CUDA requires constraint_mode: table")
     vocab, limit = int(config.model_config.get_vocab_size()), (1 << SID_TOKEN_BITS) - 1
     if vocab > limit:
         raise GRDeviceRequestError(

@@ -1018,10 +1018,9 @@ async def _run_online_completion_batch(work_dir: Path, *, parity_only: bool = Fa
                 assert invalid.status_code == 400, invalid.text
                 assert not await stages_since(before)
                 await check_released()
-                if not _UNCONSTRAINED:  # CUDA enforces lists in table mode
-                    await _check_excluded_sids(
-                        engine, serving, client, body, prompts[: sizes[1]], legal
-                    )
+                await _check_excluded_sids(
+                    engine, serving, client, body, prompts[: sizes[1]], legal
+                )
 
                 references = []
                 for prompt in prompts[:2]:
@@ -1216,7 +1215,8 @@ async def _check_excluded_sids(
     assert [tuple(c["token_ids"]) for c in response.json()["choices"]] == [
         tuple(c.token_ids) for output in listed for c in output.outputs
     ]
-    assert all(sid(c.token_ids) in legal for output in listed for c in output.outputs)
+    if not _UNCONSTRAINED:
+        assert all(sid(c.token_ids) in legal for output in listed for c in output.outputs)
     # A SID outside the vocabulary is a 400 before any stage runs.
     xargs["excluded_sids"] = [[[0, 0, engine.model_config.get_vocab_size()]], *lists[1:]]
     response = await client.post(

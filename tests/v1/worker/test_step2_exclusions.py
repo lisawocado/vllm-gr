@@ -4,6 +4,7 @@
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
@@ -25,43 +26,57 @@ _CPU = torch.device("cpu")
 _LISTS = [None, np.array([[1, 4, 3]], dtype=np.int32), None]
 
 
-def _exclusions(*, applied: bool = True) -> module.Step2Exclusions:
-    exclusions = module.Step2Exclusions.build(_LISTS, device=_CPU, widths=(2, 4), max_rows=16)
-    assert exclusions is not None
+def _exclusions(*, unconstrained: bool = False, applied: bool = True) -> module.Step2Exclusions:
+    exclusions = module.Step2Exclusions(
+        _LISTS, device=_CPU, widths=(2, 4), max_rows=16, unconstrained=unconstrained
+    )
     exclusions.applied = applied
     return exclusions
 
 
-def test_rescore_reads_what_the_mask_filled(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: dict[str, Any] = {}
-    for name in ("mask_sid_exclusions_", "rescore_sid_exclusions_"):
-        monkeypatch.setattr(module, name, lambda *a, _n=name, **k: calls.update({_n: (a, k)}))
-    assert module.Step2Exclusions.build([None, None], device=_CPU, widths=(2,), max_rows=4) is None
-    exclusions = _exclusions(applied=False)
-    assert exclusions.listed == (1,)
-    logits, temperatures = torch.zeros((6, 5)), torch.ones(6)
-    prefixes, counts = torch.zeros((6, 3), dtype=torch.int32), torch.zeros(6, dtype=torch.int32)
-    candidates = (torch.zeros((6, 2), dtype=torch.int32), torch.zeros((6, 2)), torch.zeros((6, 2)))
-    exclusions.mask_(logits, prefixes, temperatures, width=2, vocab_offset=7)
+@pytest.mark.parametrize("unconstrained", [False, True])  # type: ignore[misc]
+def test_the_select_op_fixes_the_nan_policy_of_mask_and_prewarm(
+    monkeypatch: pytest.MonkeyPatch, unconstrained: bool
+) -> None:
+    mask, rescore, prewarm = Mock(), Mock(), Mock()
+    monkeypatch.setattr(module, "mask_sid_exclusions_", mask)
+    monkeypatch.setattr(module, "rescore_sid_exclusions_", rescore)
+    monkeypatch.setattr(module, "prewarm_sid_exclusions", prewarm)
+    exclusions = _exclusions(unconstrained=unconstrained, applied=False)
+    prefixes = torch.zeros((6, 3), dtype=torch.int32)
+    exclusions.mask_(torch.zeros((6, 5)), prefixes, torch.ones(6), width=2, vocab_offset=7)
+    assert exclusions.listed == (1,) and mask.call_args.args[3].tolist() == [0, 0, 1, 1, 2, 2]
     # Only the rescore after the select op completes the list.
     assert not exclusions.applied
-    catalog = module.Step2Catalog(*(torch.zeros(1, dtype=torch.int32),) * 3, 9, None)
+    candidates = (torch.zeros((6, 2), dtype=torch.int32), torch.zeros((6, 2)), torch.ones((6, 2)))
+    catalog = None if unconstrained else module.Step2Catalog(*(torch.zeros(1),) * 3, 9, None)
     exclusions.rescore_(
-        logits, temperatures, candidates, counts, vocab_offset=7, prefixes=prefixes, catalog=catalog
+        torch.zeros((6, 5)),
+        torch.ones(6),
+        candidates,
+        torch.ones(6),
+        vocab_offset=7,
+        prefixes=prefixes,
+        catalog=catalog,
     )
     assert exclusions.applied
-
-    (table, *mask_args), mask = calls["mask_sid_exclusions_"]
-    assert table is exclusions.table and mask_args[:2] == [logits, prefixes]
-    assert mask_args[2].tolist() == [0, 0, 1, 1, 2, 2] and mask_args[3] is temperatures
-    assert mask["vocab_offset"] == 7
-    # Sized by the engine's rows, whatever the lists hold.
-    assert [buffer.numel() for buffer in mask["out"]] == [16] * 3
-    (_, step2, rescored), rescore = calls["rescore_sid_exclusions_"]
-    assert step2 is mask["out"] and rescored is logits and rescore["vocab_offset"] == 7
-    assert rescore["temperatures"] is temperatures and rescore["valid_counts"] is counts
-    assert (rescore["token_ids"], rescore["logprobs"]) == candidates[:2]
-    assert rescore["prefixes"] is prefixes and rescore["catalog"] is catalog
+    forwarded = rescore.call_args.kwargs
+    assert forwarded["prefixes"] is prefixes
+    if unconstrained:
+        # The unconstrained op never keeps a -inf pick, so no row needs a child back.
+        assert forwarded["catalog"].vocab_size == 1 and not forwarded["catalog"].children.any()
+    else:
+        assert forwarded["catalog"] is catalog
+    # The table op turns a NaN or +inf logit into a NaN row; the unconstrained op drops it.
+    assert mask.call_args.kwargs["poison_non_finite"] is not unconstrained
+    config = SimpleNamespace(dtype=torch.bfloat16, head_dtype=torch.float32)
+    module.prewarm_step2_exclusions(_CPU, config, unconstrained=unconstrained)
+    assert prewarm.call_args == call(
+        _CPU, logits_dtypes={torch.bfloat16, torch.float32}, poison_values=(not unconstrained,)
+    )
+    config = SimpleNamespace(dtype=torch.float16, head_dtype=None)
+    module.prewarm_step2_exclusions(_CPU, config, unconstrained=unconstrained)
+    assert prewarm.call_args.kwargs["logits_dtypes"] == {torch.float16}
 
 
 def _converted(

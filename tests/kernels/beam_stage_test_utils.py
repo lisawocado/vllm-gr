@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import gc
+import math
 from collections.abc import Callable
 from dataclasses import replace
 from types import SimpleNamespace
@@ -372,32 +373,56 @@ def catalog_worker(base, *, graph=False, capture=False, table=None, beam_width=4
 
 
 def expected_beams(
-    roots, base, widths=None, factors=None, *, excludes=None, catalogs=SIDS, width=4, offset=0
+    roots,
+    base,
+    widths=None,
+    factors=None,
+    *,
+    excludes=None,
+    catalogs=SIDS,
+    width=4,
+    offset=0,
+    gaps=None,
 ):
     """Beam over each prompt's catalog from full-window log-probabilities of ``base``.
 
-    A prompt's banned SIDs never enter step 2, and nothing pads a short result.
+    A prompt's banned SIDs never enter step 2, and nothing pads a short result. A 2-D
+    ``base`` holds one logits row per parent's last token, its last row the Prefill's. With
+    ``catalogs=None`` (unconstrained mode), each parent offers its stage width of finite
+    tokens. ``gaps``, if given, collects the score gap at every Top-K and Beam cutoff.
     """
-    scores = base.float().log_softmax(-1).cpu().tolist()
+    rows = base.float()
+    scores = torch.where(rows.isfinite(), rows, float("-inf")).log_softmax(-1).cpu().tolist()
     expected = []
     for root, banned in zip(roots, excludes or (None,) * len(roots)):
         beams: list[tuple[tuple[int, ...], float]] = [((), 0.0)]
         for stage in range(3):
+            kept = width if widths is None else widths[stage]
+            cap = factors[stage] if factors else kept if catalogs is None else None
             choices = []
             for prefix, score in beams:
-                children = {
-                    sid[stage]
-                    for sid in catalogs[root]
-                    if sid[:stage] == prefix and (stage < 2 or sid not in (banned or ()))
-                }
-                ranked = sorted(children, key=lambda token: scores[token - offset], reverse=True)
-                for token in ranked[: None if factors is None else factors[stage]]:
-                    total = torch.tensor(score, dtype=torch.float32) + scores[token - offset]
+                row = scores[prefix[-1] if prefix else -1] if base.dim() == 2 else scores
+                if catalogs is None:
+                    children = {token for token, value in enumerate(row) if value > -math.inf}
+                else:
+                    children = {sid[stage] for sid in catalogs[root] if sid[:stage] == prefix}
+                if stage == 2:
+                    children -= {c for a, b, c in banned or () if (a, b) == prefix}
+                ranked = sorted(children, key=lambda token: row[token - offset], reverse=True)
+                _record_gap(gaps, [row[token - offset] for token in ranked], cap)
+                for token in ranked[:cap]:
+                    total = torch.tensor(score, dtype=torch.float32) + row[token - offset]
                     choices.append((prefix + (token,), float(total)))
-            kept = width if widths is None else widths[stage]
-            beams = sorted(choices, key=lambda entry: -entry[1])[:kept]
+            choices.sort(key=lambda entry: -entry[1])
+            _record_gap(gaps, [total for _, total in choices], kept)
+            beams = choices[:kept]
         expected.append(beams)
     return expected
+
+
+def _record_gap(gaps, descending, cut):
+    if gaps is not None and cut is not None and len(descending) > cut:
+        gaps.append(descending[cut - 1] - descending[cut])
 
 
 def prefill_with(base):

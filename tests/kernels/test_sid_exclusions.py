@@ -77,6 +77,7 @@ def _launch(launcher: str, rows: int = 2, **changes: Any) -> None:
             **common,
             "prefixes": torch.zeros((rows, 3), dtype=torch.int32),
             "row_prompts": torch.zeros(rows, dtype=torch.int32),
+            "poison_non_finite": True,
             "out": empty_step2_mask(4, device=_CPU),
         }
         mask_sid_exclusions_(**{**kwargs, **changes})

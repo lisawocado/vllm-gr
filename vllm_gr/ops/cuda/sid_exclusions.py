@@ -46,7 +46,7 @@ _LOGITS_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
 
 def _jit(fn):
     # No argument specializes on its value or its alignment, and both kernels loop over fixed
-    # blocks, so only the logits dtype compiles: see prewarm_sid_exclusions.
+    # blocks, so only the logits dtype and the mask's POISON compile: see prewarm_sid_exclusions.
     params = inspect.signature(fn).parameters.values()
     return triton.jit(
         fn, do_not_specialize=[p.name for p in params if "constexpr" not in str(p.annotation)]
@@ -127,6 +127,18 @@ class Step2Catalog(NamedTuple):
     trie_ids: torch.Tensor | None  # int32 [rows]: each row's root; None with one root
 
 
+def no_step2_catalog(device: torch.device) -> Step2Catalog:
+    """A catalog with no children, for a select op that never keeps a ``-inf`` pick (the
+    unconstrained op): its valid count never exceeds Top-K, so no row needs a child back."""
+    return Step2Catalog(
+        torch.zeros(1, dtype=torch.int64, device=device),
+        torch.zeros(2, dtype=torch.int32, device=device),
+        torch.zeros(1, dtype=torch.int32, device=device),
+        1,
+        None,
+    )
+
+
 def empty_step2_mask(rows: int, *, device: torch.device) -> Step2Mask:
     """Allocate the mask's output once for up to ``rows`` rows."""
     return Step2Mask(
@@ -167,6 +179,7 @@ def _mask_sid_exclusions_kernel(
     start_ptr,
     length_ptr,
     TOKEN_BITS: tl.constexpr,
+    POISON: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
@@ -206,8 +219,9 @@ def _mask_sid_exclusions_kernel(
         value = tl.load(row_logits + local, mask=inside, other=float("-inf")).to(tl.float32)
         value = value / divisor
         finite = tl.abs(value) < float("inf")
-        # The table op's normalizer turns NaN or +inf into a NaN row; keep that signal.
-        poisoned |= tl.max((~finite & (value != float("-inf"))).to(tl.int32))
+        if POISON:
+            # The table op's normalizer turns NaN or +inf into a NaN row; keep that signal.
+            poisoned |= tl.max((~finite & (value != float("-inf"))).to(tl.int32))
         # Only finite values and -inf reach the sum, so its reference stays finite.
         maximum, total = _accumulate_window_lse(
             tl.where(finite, value, float("-inf")), inside, maximum, total
@@ -448,6 +462,7 @@ def mask_sid_exclusions_(
     temperatures: torch.Tensor,
     *,
     vocab_offset: int,
+    poison_non_finite: bool,
     out: Step2Mask,
 ) -> None:
     """Write ``-inf`` at each row's banned children in ``logits``, in place, and fill ``out``.
@@ -455,8 +470,8 @@ def mask_sid_exclusions_(
     ``logits`` is the ``[rows, cols]`` window the select op will read, column 0 being
     global token ``vocab_offset``; ``prefixes`` is int32 ``[rows, >= 2]`` (columns 0 and 1
     are ``a, b``), ``row_prompts`` int32 ``[rows]``, ``temperatures`` the op's own (none,
-    one, or one per row). A NaN or ``+inf`` banned logit makes the row's mass NaN, as the
-    table op's normalizer turns such a logit into a NaN row.
+    one, or one per row). ``poison_non_finite`` follows the op: the table op turns a NaN or
+    ``+inf`` logit into a NaN row, the unconstrained op drops non-finite logits.
     """
     rows, cols = _check_common(table, logits, temperatures, out, prefixes, row_prompts)
     if prefixes.ndim != 2 or prefixes.shape[1] < 2:
@@ -483,6 +498,7 @@ def mask_sid_exclusions_(
         _search_steps(groups),
         *out,
         TOKEN_BITS=SID_TOKEN_BITS,
+        POISON=poison_non_finite,
         BLOCK=_BLOCK,
     )
 
@@ -579,32 +595,29 @@ def prewarm_sid_exclusions(
     device: torch.device,
     *,
     logits_dtypes: Collection[torch.dtype],
+    poison_values: Collection[bool],
 ) -> None:
-    """Compile every variant a session can launch: the mask and the rescore per logits
-    dtype. No width, Top-K, row count, temperature form or list adds one."""
+    """Compile every variant a session can launch: the mask per logits dtype and non-finite
+    policy, the rescore per logits dtype. No width, Top-K, row count or list adds one."""
     table = SidExclusionTable.build([np.zeros((1, 3), dtype=np.int32)], device=device)
     assert table is not None
     out = empty_step2_mask(1, device=device)
     prefixes = torch.zeros((1, 3), dtype=torch.int32, device=device)
     temperatures = torch.ones(1, dtype=torch.float32, device=device)
-    catalog = Step2Catalog(
-        torch.zeros(1, dtype=torch.int64, device=device),
-        torch.zeros(2, dtype=torch.int32, device=device),
-        torch.zeros(1, dtype=torch.int32, device=device),
-        1,
-        None,
-    )
+    catalog = no_step2_catalog(device)
     for dtype in logits_dtypes:
         logits = torch.zeros((1, 1), dtype=dtype, device=device)
-        mask_sid_exclusions_(
-            table,
-            logits,
-            prefixes,
-            torch.zeros(1, dtype=torch.int32, device=device),
-            temperatures,
-            vocab_offset=0,
-            out=out,
-        )
+        for poison in poison_values:
+            mask_sid_exclusions_(
+                table,
+                logits,
+                prefixes,
+                torch.zeros(1, dtype=torch.int32, device=device),
+                temperatures,
+                vocab_offset=0,
+                poison_non_finite=poison,
+                out=out,
+            )
         rescore_sid_exclusions_(
             table,
             out,

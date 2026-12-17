@@ -165,10 +165,12 @@ def validate_sid_exclusion_request(config: Any, request: BeamBatchRequest) -> No
     three-token SID, and every listed token must be inside the model vocabulary.
     """
     steps = request.beam_params.max_tokens
-    if steps != 3:
+    capacity = GRConfig.from_vllm_config(config).beam_max_decode_steps
+    if steps != 3 or capacity < 3:
         raise GRDeviceRequestError(
-            f"excluded_sids needs 3-token SIDs; this request generates {steps} tokens "
-            "besides begin/end tokens (use max_tokens=3, or 5 counting both)"
+            "excluded_sids needs 3-token SIDs: the request must use max_tokens=3, not counting "
+            "begin/end tokens (5 counting both), and gr.max_decode_steps must be at least 3; "
+            f"got max_tokens={steps} without begin/end tokens, gr.max_decode_steps={capacity}"
         )
     vocab = int(config.model_config.get_vocab_size())
     for prompt, item in enumerate(request.items):

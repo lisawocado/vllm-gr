@@ -1113,6 +1113,25 @@ class GPUBeamStageRunner:
                             select=selector,
                             flash_logits=self.beam.workspace.flash_logits,
                         )
+                    temperatures = self.temperatures[:rows]
+                    exclusions = _step2_exclusions(self)
+                    if exclusions is not None:
+                        assert logits is not None
+                        # No table means no projected window: offset 0 holds only while the
+                        # logits span the whole vocabulary. Both are host-side shapes.
+                        vocab = self.worker.model_config.get_vocab_size()
+                        if logits.shape[1] != vocab:
+                            raise RuntimeError(
+                                "excluded_sids in unconstrained mode needs logits over the "
+                                f"whole vocabulary ({vocab} columns), got {logits.shape[1]}"
+                            )
+                        exclusions.mask_(
+                            logits,
+                            self.prefixes[:rows],
+                            temperatures,
+                            width=layout.input_width,
+                            vocab_offset=0,
+                        )
                     if sliced:
                         self._select_from_hidden_slices(
                             self.hidden,
@@ -1126,7 +1145,7 @@ class GPUBeamStageRunner:
                     else:
                         unconstrained_topk_out(
                             logits,
-                            self.temperatures[:rows],
+                            temperatures,
                             layout.candidate_top_k,
                             self.unconstrained_topk_scratch,
                             candidates[0],
@@ -1135,6 +1154,16 @@ class GPUBeamStageRunner:
                             self.counts[:rows],
                             unit_temperature=self._unit_temperature,
                             allow_scaled_flash=self._flash_temperature_ok,
+                        )
+                    if exclusions is not None:
+                        exclusions.rescore_(
+                            logits,
+                            temperatures,
+                            candidates,
+                            self.counts[:rows],
+                            vocab_offset=0,
+                            prefixes=self.prefixes[:rows],
+                            catalog=None,
                         )
                 candidate_batch = BeamCandidateBatch(layout, *candidates)
                 if self.dynamic is not None:
@@ -1475,11 +1504,12 @@ def get_stage_runner(
             raise ValueError("trie_id is outside the loaded constraint table")
         if request_has_exclusions(m.session_init):
             # Admission refuses what the build refuses; nothing shared has changed yet.
-            exclusions = Step2Exclusions.build(
+            exclusions = Step2Exclusions(
                 [item.excluded_sids for item in m.session_init.items],
                 device=worker.device,
                 widths={m.beam_params.beam_width, *(view.dynamic_beam_widths or ())},
                 max_rows=workspace.topk_valid_counts.numel(),
+                unconstrained=unconstrained,
             )
     elif for_startup_capture:
         # Capture has no user request. Seed the same persistent selector buffers

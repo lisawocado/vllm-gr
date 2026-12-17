@@ -25,14 +25,14 @@ def oracle_step2(
     top_k: int,
     *,
     vocab_offset: int,
-    legal_children: np.ndarray,
+    legal_children: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return ``(token_ids, logprobs, counts)``; slots past a row's count hold -1 and -inf.
 
     ``logits`` is the ``[rows, cols]`` window whose column 0 is global token
-    ``vocab_offset``. ``legal_children`` (bool, same shape) marks the catalog's
-    children; a legal ``-inf`` child is a valid ``-inf`` pick after the finite
-    ones, as in the table op.
+    ``vocab_offset``. With ``legal_children`` (bool, same shape) a legal ``-inf``
+    child is a valid ``-inf`` pick after the finite ones, as in the table op;
+    without it every finite column is a child, as in the unconstrained op.
     """
     scaled = np.asarray(logits, dtype=np.float64)
     rows, cols = scaled.shape
@@ -47,6 +47,7 @@ def oracle_step2(
         if sids is not None
         for sid in np.asarray(sids).reshape(-1, 3).tolist()
     }
+    legal = np.isfinite(logprobs) if legal_children is None else legal_children
     token_ids = np.full((rows, top_k), -1, dtype=np.int64)
     out = np.full((rows, top_k), -np.inf)
     counts = np.zeros(rows, dtype=np.int64)
@@ -54,7 +55,7 @@ def oracle_step2(
         prompt, a, b = int(row_prompts[row]), int(prefixes[row, 0]), int(prefixes[row, 1])
         kept = [
             int(col)
-            for col in np.flatnonzero(legal_children[row])
+            for col in np.flatnonzero(legal[row])
             if (prompt, a, b, int(col) + vocab_offset) not in banned
         ]
         kept = sorted(kept, key=lambda col: -logprobs[row, col])[:top_k]
