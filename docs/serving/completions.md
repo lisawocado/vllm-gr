@@ -47,10 +47,7 @@ capacity, dynamic width schedules, and the relationship between request
 width and returned candidates.
 
 To keep SIDs out of the results, add `excluded_sids` to `vllm_xargs` with one
-list per prompt, also for a single prompt. Each SID is three global token IDs.
-The server needs CUDA, a constraint table and `gr.enable_sid_exclusions: true`;
-otherwise the request is refused with a 400. gRPC requests cannot carry the
-field.
+list of three-token SIDs per prompt, also for a single prompt.
 
 ```bash
 curl --fail-with-body http://127.0.0.1:8000/v1/completions \
