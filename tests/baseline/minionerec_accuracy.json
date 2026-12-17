@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "minionerec_accuracy",
+  "description": "MiniOneRec evaluate.py HR@10 and NDCG@10 on the full Amazon Reviews 2018 test splits; the gate floor is each value minus benchmarks.minionerec.compare.MARGIN_PT points",
+  "inputs": {
+    "minionerec_commit": "0cbd94de9ea58c59a6b05d4d1dbda7edf8d5b3b1",
+    "hf_repo": "kkknight/MiniOneRec",
+    "hf_revision": "365a03fc6601ed36abd69cc9a0a59025a3d31cdc"
+  },
+  "categories": {
+    "Industrial_and_Scientific": {
+      "rows": 4533,
+      "prompts_digest": "sha256:c9716616841ce56ff4b41f6857c11146c4e3f1960d1b576ec8965bbc7384ba3d",
+      "evaluate_py": {
+        "HR@10": 0.15817339510258108,
+        "NDCG@10": 0.11757162517455132
+      }
+    },
+    "Office_Products": {
+      "rows": 4866,
+      "prompts_digest": "sha256:1145c082f87336a20968b65beb5bc70f88ba779aa5a311b7f5f17222c388db63",
+      "evaluate_py": {
+        "HR@10": 0.1586518701191944,
+        "NDCG@10": 0.12470261863124432
+      }
+    }
+  }
+}
