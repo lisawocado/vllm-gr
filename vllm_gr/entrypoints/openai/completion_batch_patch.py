@@ -270,7 +270,7 @@ async def _delegate_completion(serving, request, raw_request, exclusions):
     trie_ids = (getattr(request, "vllm_xargs", None) or {}).get("trie_ids")
     records = None
     if trie_ids is not None or exclusions is not None:
-        records = iter(zip(trie_ids or repeat(None), exclusions or repeat(None)))
+        records = enumerate(zip(trie_ids or repeat(None), exclusions or repeat(None)))
     token = _COMPLETION_PROMPTS.set(records)
     try:
         assert _original_create_completion is not None

@@ -533,6 +533,17 @@ class GRConfig:
     )
     """Opt into Radix Top-K for request-level CUDA Beam Decode selection."""
 
+    enable_sid_exclusions: bool = field(
+        default=False,
+        metadata={
+            "gr": ConfigFieldSpec(
+                "validate_enable_sid_exclusions",
+                canonical_path=("gr", "enable_sid_exclusions"),
+            )
+        },
+    )
+    """Opt into per-request ``excluded_sids`` on CUDA; off refuses every non-empty list."""
+
     user_kv: UserKVConfig = field(
         default_factory=UserKVConfig,
         metadata={"gr": ConfigFieldSpec("validate_user_kv", canonical_path=("gr", "user_kv"))},
