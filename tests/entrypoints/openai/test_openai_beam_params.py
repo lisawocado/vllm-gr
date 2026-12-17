@@ -26,6 +26,7 @@ from vllm.entrypoints.serve.engine import protocol as engine_protocol
 from vllm_gr.entrypoints.openai.beam_search_patch import (
     patch_beam_render_admission,
     patch_sampling,
+    validate_sampling_patch,
 )
 from vllm_gr.sampling_params import BeamSearchParams
 
@@ -126,6 +127,7 @@ def sampling_patch() -> Iterator[None]:
     original_annotation = field.annotation
     original_completion = CompletionRequest.to_beam_search_params
     original_chat = ChatCompletionRequest.to_beam_search_params
+    original_chat_sampling = ChatCompletionRequest.to_sampling_params
     try:
         patch_sampling()
         patch_sampling()  # Startup patch installation is idempotent.
@@ -135,6 +137,7 @@ def sampling_patch() -> Iterator[None]:
         CompletionRequest.model_rebuild(force=True)
         CompletionRequest.to_beam_search_params = original_completion
         ChatCompletionRequest.to_beam_search_params = original_chat
+        ChatCompletionRequest.to_sampling_params = original_chat_sampling
 
 
 @pytest.mark.parametrize("chat", [False, True])  # type: ignore[misc]
@@ -231,15 +234,21 @@ def test_completion_xargs_keep_upstream_values_except_excluded_sids(
 
 
 @pytest.mark.l1  # type: ignore[misc]
-def test_chat_beam_refuses_excluded_sids(sampling_patch: None) -> None:
-    """A flat list fits upstream's Chat xargs schema; refuse it rather than ignore it."""
+@pytest.mark.parametrize("beam", [True, False])  # type: ignore[misc]
+def test_chat_refuses_excluded_sids(sampling_patch: None, beam: bool) -> None:
+    """A flat list fits upstream's Chat xargs schema; refuse it rather than ignore it,
+    with or without Beam."""
     from vllm.entrypoints.serve.exception_handling.register import (
         init_exception_handler,
     )
 
     async def handler(request: Any, raw_request: Request) -> None:
-        request.to_beam_search_params(request.max_tokens, {})
-        raise AssertionError("Chat Beam accepted excluded_sids")
+        # As upstream's Chat handler picks its parameters.
+        if request.use_beam_search:
+            request.to_beam_search_params(request.max_tokens, {})
+        else:
+            request.to_sampling_params(request.max_tokens, {})
+        raise AssertionError("Chat accepted excluded_sids")
 
     app = FastAPI()
     app.state.args = SimpleNamespace(log_error_stack=False)
@@ -251,13 +260,19 @@ def test_chat_beam_refuses_excluded_sids(sampling_patch: None) -> None:
         "messages": [{"role": "user", "content": "hello"}],
         "n": 4,
         "max_tokens": 3,
-        "use_beam_search": True,
+        "use_beam_search": beam,
         "vllm_xargs": {"excluded_sids": [1, 2, 3]},
     }
     with TestClient(app) as client:
         response = client.post("/v1/chat/completions", json=payload)
     assert response.status_code == 400, response.text
     assert "completions only" in response.json()["error"]["message"]
+    # Other Chat requests keep upstream's parameters, and the startup check sees the wrapper.
+    plain = ChatCompletionRequest.model_validate({**payload, "vllm_xargs": None})
+    assert plain.to_sampling_params(3, {}).max_tokens == 3
+    assert validate_sampling_patch() is None
+    ChatCompletionRequest.to_sampling_params = ChatCompletionRequest.to_sampling_params.__wrapped__
+    assert "to_sampling_params" in (validate_sampling_patch() or "")
 
 
 def test_chat_http_handles_replaced_usage_info(

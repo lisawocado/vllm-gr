@@ -273,10 +273,17 @@ def patch_sampling() -> None:
     from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
     from vllm.entrypoints.openai.completion.protocol import CompletionRequest
 
-    from vllm_gr.entrypoints.openai.protocol import to_beam_search_params
+    from vllm_gr.entrypoints.openai.protocol import (
+        refusing_chat_excluded_sids,
+        to_beam_search_params,
+    )
 
     ChatCompletionRequest.to_beam_search_params = to_beam_search_params
     CompletionRequest.to_beam_search_params = to_beam_search_params
+    # Chat takes no excluded_sids, with or without Beam.
+    ChatCompletionRequest.to_sampling_params = refusing_chat_excluded_sids(
+        ChatCompletionRequest.to_sampling_params
+    )
     # Upstream xargs takes scalars and flat lists of them; GR narrows lists
     # to integers (per-input selectors and per-stage widths) and lets
     # excluded_sids nest one list per prompt (or be null, read as absent).
@@ -290,11 +297,16 @@ def validate_sampling_patch() -> str | None:
     from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
     from vllm.entrypoints.openai.completion.protocol import CompletionRequest
 
-    from vllm_gr.entrypoints.openai.protocol import to_beam_search_params
+    from vllm_gr.entrypoints.openai.protocol import (
+        refuses_chat_excluded_sids,
+        to_beam_search_params,
+    )
 
     for request_type in (ChatCompletionRequest, CompletionRequest):
         if getattr(request_type, "to_beam_search_params", None) is not to_beam_search_params:
             return f"{request_type.__name__}.to_beam_search_params is not installed"
+    if not refuses_chat_excluded_sids(ChatCompletionRequest.to_sampling_params):
+        return "ChatCompletionRequest.to_sampling_params does not refuse excluded_sids"
     field = CompletionRequest.model_fields.get("vllm_xargs")
     if field is None or field.annotation != _completion_xargs_annotation():
         return "CompletionRequest.vllm_xargs does not accept the GR list-valued extensions"
