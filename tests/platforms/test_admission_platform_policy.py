@@ -6,6 +6,7 @@ import json
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -120,13 +121,18 @@ def test_sid_exclusions_capability_is_a_bool_in_the_limits_snapshot() -> None:
         replace(limits, supports_sid_exclusions="yes")
 
 
+def _model(vocab: int) -> SimpleNamespace:
+    return SimpleNamespace(get_vocab_size=lambda: vocab)
+
+
 def test_sid_exclusions_are_a_cuda_opt_in() -> None:
     from vllm_gr.platforms.npu.gr_platform import AscendGRPlatform as NpuGRPlatform
 
     classes = (GRPlatform, CudaGRPlatform, RocmGRPlatform, AscendGRPlatform, NpuGRPlatform)
     assert [cls for cls in classes if cls.supports_sid_exclusions] == [CudaGRPlatform]
     for enabled in (False, True):
-        config = worker_config(GRConfig(enable_sid_exclusions=enabled))
+        gr = GRConfig(constraint=table_constraint(), enable_sid_exclusions=enabled)
+        config = worker_config(gr, SimpleNamespace(model_config=_model(6)))
         assert CudaGRPlatform().get_beam_limits(config).supports_sid_exclusions is enabled
 
 
@@ -136,17 +142,16 @@ _UNCONSTRAINED = {"constraint": ConstraintConfig(ConstraintMode.NONE)}
 
 def _cuda_config(gr: GRConfig, vocab: int) -> Any:
     """A CUDA worker snapshot, with the limits its EngineCore publishes."""
-    model = SimpleNamespace(get_vocab_size=lambda: vocab)
-    config = worker_config(gr, SimpleNamespace(model_config=model))
+    config = worker_config(gr, SimpleNamespace(model_config=_model(vocab)))
     limits = CudaGRPlatform().get_beam_limits(config)
     config.additional_config["vllm_gr_limits"] = asdict(limits)
     return config
 
 
 def _admit(config: Any, request: Any) -> None:
-    """EngineCore's order: the shared device checks, then CUDA's bound check."""
-    validate_gr_device_config(config, request)
-    CudaGRPlatform().validate_gr_request(config, request)
+    """EngineCore's admission, with CUDA as the selected platform."""
+    with patch.object(platforms, "get_current_gr_platform", return_value=CudaGRPlatform()):
+        validate_gr_device_config(config, request)
 
 
 @pytest.mark.parametrize(  # type: ignore[misc]
@@ -180,6 +185,37 @@ def test_cuda_admits_excluded_sids_only_where_the_runner_enforces_them(
     else:
         with pytest.raises(GRDeviceRequestError, match=error):
             _admit(config, request)
+
+
+@pytest.mark.parametrize(  # type: ignore[misc]
+    ("settings", "vocab", "deployment_reason"),
+    [
+        (_ON | _UNCONSTRAINED, 6, "constraint_mode: table"),
+        (_ON, 2**21, "at most 2097151 tokens"),
+        (_ON | {"beam_max_decode_steps": 2}, 6, "gr.max_decode_steps of at least 3; it is 2"),
+    ],
+)
+def test_a_deployment_that_refuses_every_list_says_so_first(
+    settings: dict[str, Any], vocab: int, deployment_reason: str
+) -> None:
+    config = _cuda_config(GRConfig(**({"constraint": table_constraint()} | settings)), vocab)
+    request = _request(np.array([[1, 4, 3]], dtype=np.int32), max_tokens=4)
+    with pytest.raises(GRDeviceRequestError) as error:
+        _admit(config, request)
+    assert deployment_reason in str(error.value)
+
+
+def test_cuda_advertises_lists_only_where_the_deployment_can_enforce_them() -> None:
+    for settings, vocab, advertised in (
+        ({}, 6, False),
+        (_ON, 6, True),
+        (_ON | _UNCONSTRAINED, 6, False),
+        (_ON, 2**21, False),
+        (_ON | {"beam_max_decode_steps": 2}, 6, False),
+    ):
+        config = _cuda_config(GRConfig(**({"constraint": table_constraint()} | settings)), vocab)
+        limits = CudaGRPlatform().get_beam_limits(config)
+        assert limits.supports_sid_exclusions is advertised
 
 
 @pytest.mark.parametrize(  # type: ignore[misc]

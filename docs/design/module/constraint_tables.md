@@ -129,8 +129,8 @@ over the legal candidate set.
 ## Per-request SID exclusions
 
 CUDA reports [`excluded_sids`](../../configuration/constraint_tables.md#excluding-sids-per-prompt)
-support only with `gr.enable_sid_exclusions: true`. Each layer checks what it
-can know:
+support only with `gr.enable_sid_exclusions: true` on a deployment that can
+enforce lists. Each layer checks what it can know:
 
 - The frontend sorts each prompt's list and drops repeats. The batch contract
   checks every list it receives: a C-contiguous 2-D int32 array of 1 to 4,096

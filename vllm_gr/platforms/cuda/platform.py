@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from vllm.logger import init_logger
@@ -15,6 +16,7 @@ from ..interface import GRPlatform
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
 
+    from vllm_gr.v1.beam.admission import BeamLimits
     from vllm_gr.v1.beam.batch_contracts import BeamBatchRequest
 
 logger = init_logger(__name__)
@@ -41,8 +43,8 @@ def sid_exclusions_unusable(config: VllmConfig) -> str | None:
 def validate_sid_exclusions(config: VllmConfig, request: BeamBatchRequest) -> None:
     """Refuse ``excluded_sids`` that the CUDA Beam runner cannot enforce, before it changes state.
 
-    ``validate_gr_device_config`` has already checked the request length, SID width and model
-    vocabulary.
+    Unless the deployment can never enforce a list, ``validate_gr_device_config`` has already
+    checked the request length, SID width and model vocabulary.
     """
     from vllm_gr.config import ConstraintMode, GRConfig
     from vllm_gr.ops.cuda.sid_exclusions import SID_TOKEN_BITS
@@ -65,6 +67,11 @@ def validate_sid_exclusions(config: VllmConfig, request: BeamBatchRequest) -> No
         raise GRDeviceRequestError(
             f"excluded_sids supports a model vocabulary of at most {limit} tokens; "
             f"this model has {vocab}"
+        )
+    if gr.beam_max_decode_steps < 3:
+        raise GRDeviceRequestError(
+            "excluded_sids on CUDA needs gr.max_decode_steps of at least 3; "
+            f"it is {gr.beam_max_decode_steps}"
         )
 
 
@@ -94,6 +101,13 @@ class CudaGRPlatform(GRPlatform, CudaPlatform):
                 "refused: %s",
                 reason,
             )
+
+    def get_beam_limits(self, config: VllmConfig) -> BeamLimits:
+        limits = super().get_beam_limits(config)
+        if limits.supports_sid_exclusions and sid_exclusions_unusable(config) is not None:
+            # Offer no lists up front; validate_gr_request still names the reason.
+            limits = replace(limits, supports_sid_exclusions=False)
+        return limits
 
     def validate_gr_request(self, config: VllmConfig, request: BeamBatchRequest | None) -> None:
         if request is not None:
