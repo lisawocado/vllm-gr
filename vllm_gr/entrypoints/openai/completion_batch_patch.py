@@ -14,7 +14,9 @@ per-prompt fallback only when the deployment also allows singletons.
 Explicit per-prompt Trie selectors and excluded_sids use the same path for a
 single prompt. Their form is checked before routing; EngineCore admission
 checks their values against the loaded Tries and the model. On a batch decline
-they follow upstream's per-prompt Beam calls.
+they follow upstream's per-prompt Beam calls. A Beam completion's top-level or
+misspelled excluded_sids is refused rather than ignored; other unknown keys pass
+through.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from vllm_gr.entrypoints.beam_search.exceptions import (
 )
 from vllm_gr.entrypoints.beam_search.input_processor import normalize_excluded_sids
 from vllm_gr.entrypoints.beam_search.request_params import resolve_request_widths
+from vllm_gr.entrypoints.openai.protocol import misplaced_excluded_sids
 from vllm_gr.logger import init_logger
 from vllm_gr.v1.beam.admission import (
     active_sequence_limit,
@@ -288,6 +291,14 @@ async def create_completion_batch_dispatch(
     self, request: CompletionRequest, raw_request: Request | None = None
 ) -> object:
     """Route a completion request to the batched or the original handler."""
+    # Only Beam reads excluded_sids; other completions keep upstream's handling of extra keys.
+    misplaced = request.use_beam_search and misplaced_excluded_sids(
+        getattr(request, "model_extra", None), getattr(request, "vllm_xargs", None)
+    )
+    if misplaced:
+        return self.create_error_response(
+            misplaced, err_type="BadRequestError", status_code=HTTPStatus.BAD_REQUEST
+        )
     xargs = getattr(request, "vllm_xargs", None) or {}
     trie_ids = xargs.get("trie_ids")
     excluded_sids = xargs.get("excluded_sids")

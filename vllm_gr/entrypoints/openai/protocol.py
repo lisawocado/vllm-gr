@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
 # Adapted from https://github.com/vllm-project/vllm
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import wraps
 from typing import Any
 
@@ -11,15 +11,67 @@ from vllm.exceptions import VLLMValidationError
 
 from vllm_gr.sampling_params import BeamSearchParams
 
+# excluded_sids, its near misses and the setting's name, compared without case, "-" or "_".
+_EXCLUDED_SIDS_LIKE = frozenset(
+    f"{verb}{sid}{tail}"
+    for verb in ("exclude", "excluded")
+    for sid in ("sid", "sids")
+    for tail in ("", "list")
+) | {"sidexclusion", "sidexclusions"}
+_IGNORED = str.maketrans("", "", "-_")
+# Far longer than any spelling above, even with separators; longer keys are never scanned.
+_LONGEST_KEY = 64
+
+
+def _like_excluded_sids(key: Any) -> bool:
+    return (
+        isinstance(key, str)
+        and len(key) <= _LONGEST_KEY
+        and key.translate(_IGNORED).lower() in _EXCLUDED_SIDS_LIKE
+    )
+
+
+def _shown(key: str) -> str:
+    return repr(key if len(key) <= _LONGEST_KEY else f"{key[:_LONGEST_KEY]}...")
+
+
+def _holds_excluded_sids(fields: Mapping[str, Any]) -> bool:
+    nested = fields.get("vllm_xargs")
+    return any(map(_like_excluded_sids, fields)) or (
+        isinstance(nested, Mapping) and any(map(_like_excluded_sids, nested))
+    )
+
+
+def misplaced_excluded_sids(
+    extra: Mapping[str, Any] | None, xargs: Mapping[str, Any] | None
+) -> str | None:
+    """Name an excluded_sids a Beam request would otherwise lose, or return ``None``.
+
+    ``extra`` holds the request's unknown top-level fields and ``xargs`` its ``vllm_xargs``.
+    """
+    for key, value in (extra or {}).items():
+        if _like_excluded_sids(key):
+            return f"{_shown(key)} is not a request field; send excluded_sids inside vllm_xargs"
+        # An SDK's extra_body pasted into the JSON body, for example.
+        if isinstance(value, Mapping) and _holds_excluded_sids(value):
+            return (
+                f"{_shown(key)} is not a request field; send vllm_xargs.excluded_sids at the "
+                "top level of the body"
+            )
+    for key in xargs or {}:
+        if key != "excluded_sids" and _like_excluded_sids(key):
+            return f"vllm_xargs key {_shown(key)} is not supported; the key is 'excluded_sids'"
+    return None
+
+
 _REFUSES_EXCLUDED_SIDS = "_gr_refuses_excluded_sids"
 
 
 def refuse_chat_excluded_sids(request: ChatCompletionRequest) -> None:
-    """A flat list passes Chat's xargs schema; refuse it rather than ignore it."""
-    if "excluded_sids" in (request.vllm_xargs or {}):
-        raise VLLMValidationError(
-            "excluded_sids is supported on completions only", parameter="vllm_xargs"
-        )
+    """Chat cannot apply a list: refuse one, or a near miss, rather than ignore it."""
+    xargs = request.vllm_xargs or {}
+    if "excluded_sids" in xargs or misplaced_excluded_sids(request.model_extra, xargs) is not None:
+        raise VLLMValidationError("excluded_sids is supported on completions only")
 
 
 def refusing_chat_excluded_sids(to_sampling_params: Callable[..., Any]) -> Callable[..., Any]:
