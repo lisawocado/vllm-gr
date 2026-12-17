@@ -750,9 +750,15 @@ def test_excluded_sids_xargs_must_be_nested_per_prompt(
             "send vllm_xargs.excluded_sids at the top level",
         ),
         # Keys this long are never normalized, and a message shows only their start.
-        ({"vllm_xargs": {"exclude_sid" + "_" * 100_000: _SID}}, None),
+        (
+            {"vllm_xargs": {"exclude_sid" + "_" * 100_000: _SID}},
+            f"vllm_xargs key '{'exclude_sid' + '_' * 53}...' is not supported by GR Beam",
+        ),
         ({"k" * 100_000: {"excluded_sids": [[_SID]]}}, f"'{'k' * 64}...' is not a request field"),
-        ({"exclude_tokens": 1, "vllm_xargs": {"exclude": _SID, "sid_prefix": "x"}}, None),
+        (
+            {"exclude_tokens": 1, "vllm_xargs": {"exclude": _SID, "sid_prefix": "x"}},
+            "vllm_xargs key 'exclude' is not supported by GR Beam",
+        ),
         ({"extra_body": {"vllm_xargs": {"temperature": 1}}, "vllm_xargs": None}, None),
     ],
 )
@@ -803,6 +809,24 @@ def test_sampling_completions_leave_excluded_sids_like_keys_to_upstream(
     serving = make_serving(engine_inputs=[0, 1])
     assert asyncio.run(create_completion_batch_dispatch(serving, request)) == "original"
     assert delegate == [request]
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_unknown_vllm_xargs_keys_are_refused_on_beam_completions(
+    make_serving: Callable[..., _BatchSelf],
+    make_request: Callable[..., Any],
+    delegate: list[Any],
+) -> None:
+    serving = make_serving()
+    xargs = {"session_id": "s", "result_width": 1, "sid_prefix": "x"}
+    request = make_request(stream=True, vllm_xargs=xargs)
+    assert asyncio.run(create_completion_batch_dispatch(serving, request)) == "error-response"
+    assert serving.error[0].startswith("vllm_xargs key 'sid_prefix' is not supported")
+    assert serving.error[1]["status_code"] == 400
+    assert not delegate and not serving.beam_calls and not serving.render_calls
+    # Other completions keep upstream's pass-through.
+    plain = make_request(use_beam_search=False, vllm_xargs=xargs)
+    assert asyncio.run(create_completion_batch_dispatch(serving, plain)) == "original"
 
 
 @pytest.mark.l1  # type: ignore[misc]

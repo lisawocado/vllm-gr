@@ -31,7 +31,7 @@ def _like_excluded_sids(key: Any) -> bool:
     )
 
 
-def _shown(key: str) -> str:
+def shown_key(key: str) -> str:
     return repr(key if len(key) <= _LONGEST_KEY else f"{key[:_LONGEST_KEY]}...")
 
 
@@ -51,16 +51,16 @@ def misplaced_excluded_sids(
     """
     for key, value in (extra or {}).items():
         if _like_excluded_sids(key):
-            return f"{_shown(key)} is not a request field; send excluded_sids inside vllm_xargs"
+            return f"{shown_key(key)} is not a request field; send excluded_sids inside vllm_xargs"
         # An SDK's extra_body pasted into the JSON body, for example.
         if isinstance(value, Mapping) and _holds_excluded_sids(value):
             return (
-                f"{_shown(key)} is not a request field; send vllm_xargs.excluded_sids at the "
+                f"{shown_key(key)} is not a request field; send vllm_xargs.excluded_sids at the "
                 "top level of the body"
             )
     for key in xargs or {}:
         if key != "excluded_sids" and _like_excluded_sids(key):
-            return f"vllm_xargs key {_shown(key)} is not supported; the key is 'excluded_sids'"
+            return f"vllm_xargs key {shown_key(key)} is not supported; the key is 'excluded_sids'"
     return None
 
 
