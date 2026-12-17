@@ -1483,6 +1483,8 @@ def test_unsupported_platform_refuses_excluded_sids_before_converting() -> None:
 def test_excluded_sids_attach_per_prompt_in_order(online: bool) -> None:
     engine = _make_engine()
     engine.vllm_config.additional_config["vllm_gr_limits"]["supports_sid_exclusions"] = True
+    # A platform that takes lists also checks their tokens against the model vocabulary.
+    engine.vllm_config.model_config.get_vocab_size = lambda: 8
     request = _prepare_with_exclusions(
         engine, _TWO_PROMPTS, online, excluded_sids=[[(1, 2, 0), (1, 2, 0)], None]
     )
