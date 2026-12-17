@@ -15,8 +15,9 @@ Explicit per-prompt Trie selectors and excluded_sids use the same path for a
 single prompt. Their form is checked before routing; EngineCore admission
 checks their values against the loaded Tries and the model. On a batch decline
 they follow upstream's per-prompt Beam calls. A Beam completion's top-level or
-misspelled excluded_sids is refused rather than ignored; other unknown keys pass
-through.
+misspelled excluded_sids is refused rather than ignored, and a GR Beam completion
+also refuses any other vllm_xargs key it does not read; other completions keep
+upstream's pass-through.
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ from vllm_gr.entrypoints.beam_search.exceptions import (
 )
 from vllm_gr.entrypoints.beam_search.input_processor import normalize_excluded_sids
 from vllm_gr.entrypoints.beam_search.request_params import resolve_request_widths
-from vllm_gr.entrypoints.openai.protocol import misplaced_excluded_sids
+from vllm_gr.entrypoints.openai.protocol import misplaced_excluded_sids, shown_key
 from vllm_gr.logger import init_logger
 from vllm_gr.v1.beam.admission import (
     active_sequence_limit,
@@ -287,6 +288,14 @@ async def _delegate_completion(serving, request, raw_request, exclusions):
         _COMPLETION_PROMPTS.reset(token)
 
 
+# Every vllm_xargs key a GR Beam completion reads: to_beam_search_params, the
+# per-prompt keys below, and upstream's GenerateBaseServing._get_session_id.
+_BEAM_XARGS = frozenset(
+    "begin_token end_token catalog_strategy dynamic_beam_widths per_parent_beam_widths "
+    "result_width trie_ids excluded_sids session_id".split()
+)
+
+
 async def create_completion_batch_dispatch(
     self, request: CompletionRequest, raw_request: Request | None = None
 ) -> object:
@@ -300,6 +309,19 @@ async def create_completion_batch_dispatch(
             misplaced, err_type="BadRequestError", status_code=HTTPStatus.BAD_REQUEST
         )
     xargs = getattr(request, "vllm_xargs", None) or {}
+    unknown = sorted(set(xargs) - _BEAM_XARGS)
+    if (
+        unknown
+        and request.use_beam_search
+        and GRConfig.from_vllm_config(self.engine_client.vllm_config).beam_max_width is not None
+    ):
+        # A misspelled key would otherwise be dropped and the request run without it.
+        return self.create_error_response(
+            f"vllm_xargs key {shown_key(unknown[0])} is not supported by GR Beam completions; "
+            f"they accept {', '.join(sorted(_BEAM_XARGS))}",
+            err_type="BadRequestError",
+            status_code=HTTPStatus.BAD_REQUEST,
+        )
     trie_ids = xargs.get("trie_ids")
     excluded_sids = xargs.get("excluded_sids")
     exclusions = None

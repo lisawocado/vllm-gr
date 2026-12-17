@@ -52,7 +52,9 @@ The server needs CUDA, a constraint table and `gr.enable_sid_exclusions: true`;
 otherwise the request is refused with a 400. gRPC requests cannot carry the
 field. A top-level `excluded_sids` or `sid_exclusions`, a near-miss key in
 `vllm_xargs` such as `exclude_sids`, or an `extra_body` object holding one gets
-a 400 instead of being ignored.
+a 400 instead of being ignored. A Beam completion also refuses any other
+`vllm_xargs` key it does not read with a 400 that names the key, so a
+misspelled key is never silently ignored.
 
 ```bash
 curl --fail-with-body http://127.0.0.1:8000/v1/completions \
