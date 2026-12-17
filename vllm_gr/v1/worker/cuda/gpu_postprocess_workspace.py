@@ -301,15 +301,12 @@ def initialize_beam_postprocess_workspaces(
         raise RuntimeError(
             f"CUDA Beam postprocess workspace requires model_config.dtype, got {dtype!r}"
         )
-    if (
-        gr_cfg.enable_sid_exclusions
-        and configured_constraint_mode(gr_cfg) is ConstraintMode.TABLE
-        and beam_limits(runner.vllm_config).supports_sid_exclusions
-    ):
+    if gr_cfg.enable_sid_exclusions and beam_limits(runner.vllm_config).supports_sid_exclusions:
         # Once per worker, where admission can take lists; a table reload compiles nothing.
         from vllm_gr.v1.worker.cuda.sid_exclusions import prewarm_step2_exclusions
 
-        prewarm_step2_exclusions(device, model_config)
+        unconstrained = configured_constraint_mode(gr_cfg) is ConstraintMode.NONE
+        prewarm_step2_exclusions(device, model_config, unconstrained=unconstrained)
 
     # A head_dtype override changes the runtime logits dtype, so selection
     # would reject a shared Flash buffer allocated in the model dtype.

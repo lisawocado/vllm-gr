@@ -408,8 +408,8 @@ def test_workspace_prewarms_exclusions_where_admission_takes_lists(
     limits = replace(limits, supports_sid_exclusions=supported)
     runner.vllm_config.additional_config["vllm_gr_limits"] = asdict(limits)
     workspace_support.initialize_beam_postprocess_workspaces(runner)
-    warmed = call(runner.device, runner.model_config)
-    assert prewarm.call_args_list == [warmed] * (supported and constrained)
+    warmed = call(runner.device, runner.model_config, unconstrained=not constrained)
+    assert prewarm.call_args_list == [warmed] * supported
 
 
 @pytest.mark.l1  # type: ignore[misc]

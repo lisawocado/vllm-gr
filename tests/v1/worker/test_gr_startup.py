@@ -761,7 +761,9 @@ def test_excluding_session_skips_streamed_and_sliced_heads_at_step_two_only(
     )
     owner._streaming_head_for = MethodType(stages.GPUBeamStageRunner._streaming_head_for, owner)
     sids = [np.array([[1, 4, 3]], dtype=np.int32), None]
-    listed = Step2Exclusions.build(sids, device=torch.device("cpu"), widths=(4,), max_rows=8)
+    listed = Step2Exclusions(
+        sids, device=torch.device("cpu"), widths=(4,), max_rows=8, unconstrained=not streaming
+    )
     # Step 2 masks materialized logits, which neither head path produces; other stages keep them.
     for exclusions, stage, materialized in (
         (None, 2, False),
