@@ -23,7 +23,8 @@ if TYPE_CHECKING:
 
 # The frontend and every admission layer refuse an unavailable excluded_sids with this.
 SID_EXCLUSIONS_UNAVAILABLE = (
-    "excluded_sids is not supported on this platform or not enabled (gr.enable_sid_exclusions)"
+    "excluded_sids is not supported on this platform or deployment, "
+    "or not enabled (gr.enable_sid_exclusions)"
 )
 
 

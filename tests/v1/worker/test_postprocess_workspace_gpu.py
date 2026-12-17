@@ -307,6 +307,7 @@ def test_workspace_prewarms_exclusions_where_admission_takes_lists(
     runner = _flash_runner(constrained=constrained)
     runner.model_config.head_dtype = torch.float32
     update_worker_config(runner, enable_sid_exclusions=True)
+    runner.vllm_config.model_config = runner.model_config
     # The published limits decide, not the setting: ROCm runs this worker but takes no lists.
     limits = CudaGRPlatform().get_beam_limits(runner.vllm_config)
     limits = replace(limits, supports_sid_exclusions=supported)
