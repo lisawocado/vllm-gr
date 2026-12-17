@@ -132,14 +132,17 @@ CUDA reports [`excluded_sids`](../../configuration/constraint_tables.md#excludin
 support only with `gr.enable_sid_exclusions: true` on a deployment that can
 enforce lists. Each layer checks what it can know:
 
-- The frontend sorts each prompt's list and drops repeats. The batch contract
-  checks every list it receives: a C-contiguous 2-D int32 array of 1 to 4,096
-  non-negative rows in strictly ascending order.
+- The frontend sorts each prompt's list and drops repeats, and refuses a
+  token outside the model vocabulary, naming the prompt and entry as the
+  client sent them. The batch contract checks every list it receives: a
+  C-contiguous 2-D int32 array of 1 to 4,096 non-negative rows in strictly
+  ascending order.
 - Admission runs before any worker state changes. Shared admission checks what
   any platform that takes lists needs: three-token SIDs and every token below
-  the vocabulary size. CUDA then checks what its kernels need: table mode and a
-  vocabulary of at most `2**21 - 1` tokens. A SID that no catalog holds is legal
-  and has no effect.
+  the vocabulary size, again on the engine side, where the caller's prompt
+  index is not known. CUDA then checks what its kernels need: table mode and
+  a vocabulary of at most `2**21 - 1` tokens. A SID that no catalog holds is
+  legal and has no effect.
 - The CUDA Beam runner builds the session's
   [exclusion table](../../../vllm_gr/v1/worker/cuda/sid_exclusions.py) from
   its own copy of the lists, on the stream its kernels use, before it claims

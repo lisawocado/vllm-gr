@@ -73,6 +73,7 @@ class _BatchSelf:
                 )
             )
         )
+        self.engine_client.vllm_config.model_config = SimpleNamespace(get_vocab_size=lambda: 100)
         publish_test_limits(self.engine_client.vllm_config, "cuda")
         self.engine_client.vllm_config.additional_config["vllm_gr_limits"][
             "supports_sid_exclusions"
@@ -604,6 +605,29 @@ def test_invalid_excluded_sids_are_refused_before_any_route(
     assert asyncio.run(create_completion_batch_dispatch(serving, request)) == "error-response"
     assert serving.error[1]["status_code"] == 400
     assert "excluded_sids[1][0] has 2 tokens" in serving.error[0]
+    assert not delegate and not serving.beam_calls and not serving.render_calls
+
+
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize(  # type: ignore[misc]
+    "overrides", [{}, {"prompt_lengths": {0: 10, 1: 20}}], ids=["batched", "per-prompt"]
+)
+def test_excluded_sids_outside_the_vocabulary_name_the_callers_prompt(
+    make_serving: Callable[..., _BatchSelf],
+    make_request: Callable[..., Any],
+    delegate: list[Any],
+    overrides: dict[str, Any],
+) -> None:
+    serving = make_serving(engine_inputs=[0, 1], **overrides)
+    serving.engine_client.vllm_config.model_config.get_vocab_size = lambda: 6
+    request = make_request(
+        prompt=["a", "b"], vllm_xargs={"excluded_sids": [[[1, 2, 3]], [[0, 0, 1], [1, 9, 0]]]}
+    )
+    assert asyncio.run(create_completion_batch_dispatch(serving, request)) == "error-response"
+    assert serving.error[1]["status_code"] == 400
+    assert serving.error[0] == (
+        "excluded_sids[1][1] has token 9, outside the model vocabulary [0, 6)"
+    )
     assert not delegate and not serving.beam_calls and not serving.render_calls
 
 

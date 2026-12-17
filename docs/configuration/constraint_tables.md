@@ -208,10 +208,11 @@ once, so it can use more memory than a session without them.
 
 Over HTTP, each refusal is a 400 whose message names the field: a malformed
 list (nesting, count, SID length, token type, a negative token, more than 4,096
-entries), named by prompt and entry; a platform or setting without support,
-which includes a deployment that cannot enforce lists; and a token outside the
-model vocabulary, named by SID and token. A prompt left with no allowed SID
-fails the whole request with a 400 that names the prompt. Offline
+entries) or a token outside the model vocabulary, named by prompt and entry
+(`excluded_sids[1][0] has token 9, outside the model vocabulary [0, 6)`); and a
+platform or setting without support, which includes a deployment that cannot
+enforce lists. A prompt left with no allowed SID fails the whole request with a
+400 that names the prompt. Offline
 `beam_search` raises the same messages. If `gr.enable_sid_exclusions` is on but
 the deployment refuses every list, for example because the vocabulary is too
 large, startup logs a warning that names the reason.
