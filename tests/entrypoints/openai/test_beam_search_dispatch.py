@@ -225,7 +225,10 @@ def test_completion_schema_accepts_trie_id_list(monkeypatch: pytest.MonkeyPatch)
     from vllm_gr.entrypoints.openai.completion_batch_patch import (
         _excluded_sids_per_prompt,
     )
-    from vllm_gr.entrypoints.openai.protocol import to_beam_search_params
+    from vllm_gr.entrypoints.openai.protocol import (
+        refusing_chat_excluded_sids,
+        to_beam_search_params,
+    )
 
     sampling_patch = next(
         patch
@@ -238,6 +241,11 @@ def test_completion_schema_accepts_trie_id_list(monkeypatch: pytest.MonkeyPatch)
             changes.setattr(runtime_patch, "_LAST_BEAM_PATCH_REPORT", None)
             changes.setattr(ChatCompletionRequest, "to_beam_search_params", to_beam_search_params)
             changes.setattr(CompletionRequest, "to_beam_search_params", to_beam_search_params)
+            changes.setattr(
+                ChatCompletionRequest,
+                "to_sampling_params",
+                refusing_chat_excluded_sids(ChatCompletionRequest.to_sampling_params),
+            )
             changes.setattr(field, "annotation", dict[str, str | int | float] | None)
             CompletionRequest.model_rebuild(force=True)
 
