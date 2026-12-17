@@ -17,6 +17,7 @@ from tests.helpers.sid_lists import canonical_rows, exclusion_groups, random_row
 from vllm_gr.ops.cuda.sid_exclusions import (
     SID_TOKEN_BITS,
     SidExclusionTable,
+    Step2Catalog,
     empty_step2_mask,
     mask_sid_exclusions_,
     rescore_sid_exclusions_,
@@ -87,6 +88,14 @@ def _launch(launcher: str, rows: int = 2, **changes: Any) -> None:
             "logprobs": torch.zeros(rows, 3),
             "valid_mask": torch.zeros((rows, 3), dtype=torch.bool),
             "valid_counts": torch.zeros(rows, dtype=torch.int32),
+            "prefixes": torch.zeros((rows, 3), dtype=torch.int32),
+            "catalog": Step2Catalog(
+                torch.zeros(1, dtype=torch.int64),
+                torch.zeros(2, dtype=torch.int32),
+                torch.zeros(1, dtype=torch.int32),
+                8,
+                None,
+            ),
         }
         rescore_sid_exclusions_(**{**kwargs, **changes})
 
