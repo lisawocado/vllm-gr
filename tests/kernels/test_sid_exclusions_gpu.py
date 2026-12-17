@@ -27,6 +27,7 @@ from vllm_gr.ops.cuda import sid_exclusions as ops
 from vllm_gr.ops.cuda.sid_exclusions import (
     SID_TOKEN_BITS,
     SidExclusionTable,
+    Step2Catalog,
     Step2Mask,
     empty_step2_mask,
     mask_sid_exclusions_,
@@ -206,8 +207,25 @@ def _run(
             valid_counts=out[3],
             temperatures=case.temperatures,
             vocab_offset=case.offset,
+            prefixes=case.prefixes,
+            catalog=Step2Catalog(*backend.tables()[3:], _VOCAB, None),
         )
     return logits, step2, selected, out
+
+
+def _table_order(backend: Any, prefix: tuple[int, int]) -> np.ndarray:
+    """The window columns of ``prefix``'s children in the table, the op's tie order."""
+    pair_keys, child_offsets, children = (table.cpu().numpy() for table in backend.tables()[3:])
+    pair = np.searchsorted(pair_keys, prefix[0] * _VOCAB + prefix[1])
+    return children[child_offsets[pair] : child_offsets[pair + 1]] - _OFFSET
+
+
+def _also_banning(case: _Case, prompt: int, prefix: tuple[int, int], column: int) -> _Case:
+    """``case`` with one more SID on ``prompt``'s list: ``prefix`` then window ``column``."""
+    lists = list(case.excluded_sids)
+    extra = np.array([[*prefix, column + case.offset]], dtype=np.int32)
+    lists[prompt] = np.unique(np.vstack([lists[prompt], extra]), axis=0)
+    return replace(case, excluded_sids=lists)
 
 
 def _expected_mask(case: _Case) -> tuple[np.ndarray, np.ndarray]:
@@ -338,25 +356,52 @@ def test_one_extreme_logit_in_a_listing_row(table_backend: Any, value: float, wh
 
 
 @pytest.mark.l2
+@pytest.mark.parametrize(("top_k", "dead"), [(128, "every"), (1, "every"), (128, "last")])
 @pytest.mark.parametrize("value", [float("nan"), float("-inf")])
 def test_dead_legal_row_with_a_list_still_signals_the_merge(
-    table_backend: Any, value: float
+    table_backend: Any, value: float, top_k: int, dead: str
 ) -> None:
-    """Every legal child of a listing row is NaN or -inf: the table op reports the dead row
-    as valid non-finite picks, and the rescore, which clears by token id only, keeps them."""
-    children, _ = _world()
-    case = _case()
+    """Legal children that are NaN or -inf reach the merge as valid non-finite picks, as
+    without a list, so it reports the dead row. The rescore clears by token id only and
+    keeps the op's dead legal picks. Banned children tie with them at -inf, and the row's
+    first child is banned: at Top-K 1 it takes the only slot, and with one dead child
+    ("last") banned picks crowd it out. The rescore then puts that child back."""
+    row = _GROUP_129
+    order = _table_order(table_backend, _PREFIXES[2])
+    case = _also_banning(_case(top_k=top_k), 2, _PREFIXES[2], order[0])
+    banned, _ = _expected_mask(case)
+    legal = order[~banned[row, order]]
     logits = case.logits.clone()
-    logits[_GROUP_129, children[2]] = value
-    _, _, selected, (token_ids, logprobs, valid, _) = _run(
+    logits[row, legal if dead == "every" else legal[-1:]] = value
+    _, _, selected, (token_ids, logprobs, valid, counts) = _run(
         replace(case, logits=logits), table_backend
     )
-    banned, _ = _expected_mask(case)
-    kept = valid[_GROUP_129]
-    assert bool(kept.any()) and not bool(logprobs[_GROUP_129][kept].isfinite().any())
-    assert bool((selected[2][_GROUP_129] & ~kept).any())
-    columns = token_ids[_GROUP_129][kept].cpu().numpy() - case.offset
-    assert not banned[_GROUP_129, columns].any()
+    picked_ids, picked_logprobs, picked_valid, picked_counts = (t[row].cpu() for t in selected)
+    picked = picked_ids[picked_valid].numpy() - case.offset
+    hit = picked_valid & torch.from_numpy(banned[row, picked_ids.numpy() - case.offset])
+    kept = valid[row].cpu()
+    columns = token_ids[row].cpu()[kept].numpy() - case.offset
+    finite = logprobs[row].cpu()[kept].isfinite()
+    assert bool(kept.any()) and not bool(finite.all())
+    assert not bool(finite.any()) or dead == "last"
+    assert not banned[row, columns].any()
+    # Where the op returned no dead legal child, the rescore puts the first one back.
+    if top_k == 1:
+        assert picked.tolist() == [order[0]]
+        back = [legal[0]]
+    elif dead == "last" and value == float("-inf"):
+        assert legal[-1] not in picked and bool(picked_logprobs[picked_valid].isfinite().any())
+        back = [legal[-1]]
+    else:
+        assert np.isin(legal, picked).any()
+        back = []
+    assert np.setdiff1d(columns, picked).tolist() == back
+    if back:
+        slot = int(torch.nonzero(hit).min())
+        assert int(token_ids[row, slot]) - case.offset == back[0] and bool(valid[row, slot])
+        # With no legal child above -inf, the op scores its dead picks -inf, NaN or not.
+        assert float(logprobs[row, slot]) == -math.inf
+    assert int(counts[row]) == int(picked_counts) - int(hit.sum()) + len(back)
 
 
 @pytest.mark.l2
