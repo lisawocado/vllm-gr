@@ -619,7 +619,9 @@ def test_excluded_sids_are_refused_before_conversion_where_unsupported(
     ] = False
     request = make_request(prompt=["a", "b"], vllm_xargs={"excluded_sids": [None, [[1, 2]]]})
     assert asyncio.run(create_completion_batch_dispatch(serving, request)) == "error-response"
-    assert serving.error[0] == "excluded_sids is not supported on this platform"
+    assert serving.error[0] == (
+        "excluded_sids is not supported on this platform or not enabled (gr.enable_sid_exclusions)"
+    )
     assert serving.error[1]["status_code"] == 400
     assert not delegate and not serving.beam_calls and not serving.render_calls
 

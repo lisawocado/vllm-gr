@@ -2,22 +2,20 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
 """Admission uses the selected provider or its transported capability snapshot."""
 
-import importlib.util
 import json
-import sys
 from dataclasses import asdict, replace
-from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 
-import vllm_gr.platforms.musa as musa
 from tests.helpers.ascend_platform import AscendGRPlatform
 from tests.helpers.cuda_platform import CudaGRPlatform
+from tests.helpers.gr_config import table_constraint, worker_config
 from tests.helpers.rocm_platform import RocmGRPlatform
 from vllm_gr import platforms
+from vllm_gr.config import ConstraintConfig, ConstraintMode, GRConfig
 from vllm_gr.platforms.errors import UnsupportedBackendError
 from vllm_gr.platforms.interface import GRPlatform
 from vllm_gr.v1.beam.admission import (
@@ -89,14 +87,15 @@ def _snapshot_config(supports: bool) -> SimpleNamespace:
     return SimpleNamespace(
         additional_config={"vllm_gr_limits": json.loads(json.dumps(asdict(limits)))},
         device_config=SimpleNamespace(device="cuda"),
+        model_config=SimpleNamespace(get_vocab_size=lambda: 6),
     )
 
 
-def _request(excluded_sids: Any) -> SimpleNamespace:
+def _request(excluded_sids: Any, max_tokens: int = 3) -> SimpleNamespace:
     items = (SimpleNamespace(excluded_sids=None), SimpleNamespace(excluded_sids=excluded_sids))
     return SimpleNamespace(
         items=items,
-        beam_params=SimpleNamespace(dynamic_beam_widths=None, beam_width=2, max_tokens=3),
+        beam_params=SimpleNamespace(dynamic_beam_widths=None, beam_width=2, max_tokens=max_tokens),
         output_options=SimpleNamespace(num_return_sequences=2),
     )
 
@@ -121,24 +120,82 @@ def test_sid_exclusions_capability_is_a_bool_in_the_limits_snapshot() -> None:
         replace(limits, supports_sid_exclusions="yes")
 
 
-def test_no_platform_supports_sid_exclusions_yet(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sid_exclusions_are_a_cuda_opt_in() -> None:
     from vllm_gr.platforms.npu.gr_platform import AscendGRPlatform as NpuGRPlatform
 
-    native = ModuleType("vllm_musa.platform")
-    native.MUSAPlatform = type("MUSAPlatform", (), {})  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "vllm_musa", ModuleType("vllm_musa"))
-    monkeypatch.setitem(sys.modules, "vllm_musa.platform", native)
-    path = Path(musa.__file__).with_name("platform.py")
-    spec = importlib.util.spec_from_file_location("vllm_gr.platforms.musa.platform", path)
-    assert spec is not None and spec.loader is not None
-    musa_platform = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(musa_platform)
-    classes = (
-        GRPlatform,
-        CudaGRPlatform,
-        RocmGRPlatform,
-        AscendGRPlatform,
-        NpuGRPlatform,
-        musa_platform.MUSAPlatform,
-    )
-    assert [cls.supports_sid_exclusions for cls in classes] == [False] * len(classes)
+    classes = (GRPlatform, CudaGRPlatform, RocmGRPlatform, AscendGRPlatform, NpuGRPlatform)
+    assert [cls for cls in classes if cls.supports_sid_exclusions] == [CudaGRPlatform]
+    for enabled in (False, True):
+        config = worker_config(GRConfig(enable_sid_exclusions=enabled))
+        assert CudaGRPlatform().get_beam_limits(config).supports_sid_exclusions is enabled
+
+
+_ON = {"enable_sid_exclusions": True}
+_UNCONSTRAINED = {"constraint": ConstraintConfig(ConstraintMode.NONE)}
+
+
+def _cuda_config(gr: GRConfig, vocab: int) -> Any:
+    """A CUDA worker snapshot, with the limits its EngineCore publishes."""
+    model = SimpleNamespace(get_vocab_size=lambda: vocab)
+    config = worker_config(gr, SimpleNamespace(model_config=model))
+    limits = CudaGRPlatform().get_beam_limits(config)
+    config.additional_config["vllm_gr_limits"] = asdict(limits)
+    return config
+
+
+def _admit(config: Any, request: Any) -> None:
+    """EngineCore's order: the shared device checks, then CUDA's bound check."""
+    validate_gr_device_config(config, request)
+    CudaGRPlatform().validate_gr_request(config, request)
+
+
+@pytest.mark.parametrize(  # type: ignore[misc]
+    ("settings", "vocab", "max_tokens", "sids", "error"),
+    [
+        # Without a list nothing is checked, even where a list would be refused.
+        (_UNCONSTRAINED, 2**22, 5, None, None),
+        (_ON, 6, 3, [[1, 4, 5]], None),
+        (_ON, 2**21 - 1, 3, [[0, 0, 2**21 - 2]], None),
+        ({}, 6, 3, [[1, 4, 3]], r"^excluded_sids is not .* \(gr\.enable_sid_exclusions\)$"),
+        (_ON | _UNCONSTRAINED, 6, 3, [[1, 4, 3]], "requires constraint_mode: table"),
+        (_ON, 6, 4, [[1, 4, 3]], "excluded_sids needs 3-token SIDs; this request generates 4"),
+        (_ON, 6, 3, [[1, 4]], r"^excluded_sids for prompt 1 has 2 tokens per SID, not 3$"),
+        (_ON, 2**21, 3, [[1, 4, 3]], "at most 2097151 tokens; this model has 2097152"),
+        (_ON, 6, 3, [[1, 4, 3], [1, 9, 0]], r"^excluded_sids SID \[1, 9, 0\] has token 9, outside"),
+        (_ON, 6, 3, [[6, 0, 0]], r"^excluded_sids SID \[6, 0, 0\] has token 6, .* \[0, 6\)$"),
+    ],
+)
+def test_cuda_admits_excluded_sids_only_where_the_runner_enforces_them(
+    settings: dict[str, Any], vocab: int, max_tokens: int, sids: Any, error: str | None
+) -> None:
+    config = _cuda_config(GRConfig(**({"constraint": table_constraint()} | settings)), vocab)
+    listed = None if sids is None else np.array(sids, dtype=np.int32)
+    request = _request(listed, max_tokens=max_tokens)
+    if listed is not None:
+        # Prompt 0 sends a valid list, so each check must reach every listed prompt.
+        first = SimpleNamespace(excluded_sids=np.array([[1, 4, 3]], np.int32))
+        request.items = (first, request.items[1])
+    if error is None:
+        _admit(config, request)
+    else:
+        with pytest.raises(GRDeviceRequestError, match=error):
+            _admit(config, request)
+
+
+@pytest.mark.parametrize(  # type: ignore[misc]
+    ("settings", "vocab", "reason"),
+    [
+        ({}, 2**22, None),
+        (_ON, 2**21 - 1, None),
+        (_ON | _UNCONSTRAINED, 6, "constraint_mode is not table"),
+        (_ON, 2**21, "the model vocabulary has 2097152 tokens, more than 2097151"),
+        (_ON | {"beam_max_decode_steps": 2}, 6, "gr.max_decode_steps=2 is below 3"),
+    ],
+)
+def test_cuda_startup_names_why_an_opt_in_takes_no_list(
+    settings: dict[str, Any], vocab: int, reason: str | None
+) -> None:
+    from vllm_gr.platforms.cuda.platform import sid_exclusions_unusable
+
+    config = _cuda_config(GRConfig(**({"constraint": table_constraint()} | settings)), vocab)
+    assert sid_exclusions_unusable(config) == reason
