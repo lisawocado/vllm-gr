@@ -23,7 +23,9 @@ if TYPE_CHECKING:
     from vllm_gr.v1.beam.batch_contracts import BeamBatchRequest
 
 # The frontend and every admission layer refuse an unavailable excluded_sids with this.
-SID_EXCLUSIONS_UNAVAILABLE = "excluded_sids is not supported on this platform"
+SID_EXCLUSIONS_UNAVAILABLE = (
+    "excluded_sids is not supported on this platform or not enabled (gr.enable_sid_exclusions)"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +157,35 @@ def request_has_exclusions(request: BeamBatchRequest) -> bool:
     return any(item.excluded_sids is not None for item in request.items)
 
 
+def validate_sid_exclusion_request(config: Any, request: BeamBatchRequest) -> None:
+    """Refuse ``excluded_sids`` that no platform can apply; platforms then add their own checks.
+
+    SID step 2 holds a SID's last token only in a request that generates exactly one
+    three-token SID, and every listed token must be inside the model vocabulary.
+    """
+    steps = request.beam_params.max_tokens
+    if steps != 3:
+        raise GRDeviceRequestError(
+            f"excluded_sids needs 3-token SIDs; this request generates {steps} tokens "
+            "besides begin/end tokens (use max_tokens=3, or 5 counting both)"
+        )
+    vocab = int(config.model_config.get_vocab_size())
+    for prompt, item in enumerate(request.items):
+        sids = item.excluded_sids
+        if sids is None:
+            continue
+        if sids.shape[1] != 3:
+            raise GRDeviceRequestError(
+                f"excluded_sids for prompt {prompt} has {sids.shape[1]} tokens per SID, not 3"
+            )
+        if int(sids.max()) >= vocab:
+            sid = sids[(sids >= vocab).any(axis=1).argmax()]
+            raise GRDeviceRequestError(
+                f"excluded_sids SID {sid.tolist()} has token {int(sid.max())}, outside the "
+                f"model vocabulary [0, {vocab})"
+            )
+
+
 def validate_gr_device_config(
     config: Any,
     request: BeamBatchRequest | None = None,
@@ -166,6 +197,8 @@ def validate_gr_device_config(
     gr = GRConfig.from_vllm_config(config)
     if gr.beam_sid_stage_vocab and not limits.supports_sid_stage_vocab:
         raise ValueError("The admitted GR platform does not support beam.sid_stage_vocab")
+    if limits.supports_sid_exclusions and request is not None and request_has_exclusions(request):
+        validate_sid_exclusion_request(config, request)
     if platform_validator is not None and request is not None:
         # Worker readiness already bound the engine's active platform.
         platform_validator(request)
