@@ -119,3 +119,8 @@ def test_a_prompt_its_own_list_emptied_fails_the_request_as_a_client_error(
         assert failure.code == "excluded_sids_not_applied"
         assert type(failure_exception(failure)) is BeamSearchEngineError
     assert _converted(unapplied, controls, [3, 2, 0], last=False).code == expected
+    # An unapplied list never takes the blame: the device error stays a server fault.
+    if controls[2]:
+        failure = _converted(unapplied, controls, [3, 0, 0])
+        assert failure.code == "beam_device_error"
+        assert type(failure_exception(failure)) is BeamSearchEngineError

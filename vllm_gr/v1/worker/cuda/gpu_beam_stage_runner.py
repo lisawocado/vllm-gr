@@ -227,7 +227,8 @@ class AsyncGPUBeamOutput(AsyncModelRunnerOutput):  # type: ignore[misc]
     def _emptied_prompt(self, failure: BeamBatchFailure) -> BeamBatchFailure:
         """Name the prompt its own ``excluded_sids`` left without a beam, as the caller's error."""
         exclusions = self.owner.exclusions
-        if exclusions is None:
+        # A list the mask never applied removed nothing, so the original failure stands.
+        if exclusions is None or not exclusions.applied:
             return failure
         return exclusions.emptied_failure(self.owner.final_output.member_counts()) or failure
 
