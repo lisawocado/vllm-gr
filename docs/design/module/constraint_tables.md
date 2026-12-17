@@ -140,9 +140,9 @@ enforce lists. Each layer checks what it can know:
 - Admission runs before any worker state changes. Shared admission checks what
   any platform that takes lists needs: three-token SIDs and every token below
   the vocabulary size, again on the engine side, where the caller's prompt
-  index is not known. CUDA then checks what its kernels need: table mode and
-  a vocabulary of at most `2**21 - 1` tokens. A SID that no catalog holds is
-  legal and has no effect.
+  index is not known. CUDA then checks what its kernels need: a vocabulary of
+  at most `2**21 - 1` tokens and at least 3 decode steps. A SID that no catalog
+  holds is legal and has no effect.
 - The CUDA Beam runner builds the session's
   [exclusion table](../../../vllm_gr/v1/worker/cuda/sid_exclusions.py) from
   its own copy of the lists, on the stream its kernels use, before it claims
@@ -156,6 +156,14 @@ enforce lists. Each layer checks what it can know:
   session without them builds no table and launches no exclusion kernel. Where
   admission takes lists, workspace setup compiles every exclusion kernel
   variant once per worker, so no session or catalog reload compiles one.
+
+In unconstrained mode the same session object wraps the full-vocabulary Top-K
+instead of the fused selector. Without a catalog, step 2 holds a SID's last
+token only in a three-token request, which admission requires. The logits
+start at token 0, and the runner checks from their shape that they span the
+vocabulary. An excluded NaN or `+inf` logit is dropped there, as the Top-K op
+drops it, while table mode poisons the row as the fused selector would.
+Workspace setup compiles this mode's kernel variants instead of table mode's.
 
 The mask needs materialized step-2 logits. The streamed constrained head and
 the sliced LM head never produce them, so at step 2 an excluding session
@@ -183,7 +191,7 @@ The worker implementation is [VersionedConstraintTable](../../../vllm_gr/constra
 | [Artifact tests](../../../tests/constraints/test_artifact.py) | Safetensors round trips and multi-Trie metadata. |
 | [Ascend candidate tests](../../../tests/ascend/test_candidates.py) | Per-row Trie selection, grouped dispatch and legal-set scores. |
 | [CUDA admission tests](../../../tests/platforms/test_admission_platform_policy.py) | The `excluded_sids` opt-in and each CUDA admission check. |
-| [CUDA Beam runner tests](../../../tests/kernels/test_beam_stage_runner_gpu.py) | `excluded_sids` at SID step 2: graphs, dynamic and wide widths, sliced windows, mixed batches, emptied prompts and warm-up. |
+| [CUDA Beam runner tests](../../../tests/kernels/test_beam_stage_runner_gpu.py) | `excluded_sids` at SID step 2 in both modes: graphs, dynamic and wide widths, sliced windows, mixed batches, non-finite logits, emptied prompts and warm-up. |
 
 ## Source map
 

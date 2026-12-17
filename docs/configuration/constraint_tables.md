@@ -195,13 +195,19 @@ Rules:
   [Match results to inputs](../serving/completions.md#match-results-to-inputs)).
   If a prompt has no allowed SID left, the request fails.
 
-CUDA supports `excluded_sids` with `constraint_mode: table` once the operator
-sets `gr.enable_sid_exclusions: true`; the default is `false`. There, each
-token ID must be below the model vocabulary size, and the vocabulary may have
-at most 2,097,151 tokens. A SID that the loaded catalog does not hold never
-matches a candidate, so listing it has no effect. With the setting off, in
-unconstrained mode and on other platforms, a request with a non-empty list is
-refused. Requests without the field are unaffected.
+CUDA supports `excluded_sids` once the operator sets
+`gr.enable_sid_exclusions: true`; the default is `false`. There, a request
+with a list must generate exactly three tokens besides the begin and end
+tokens, for example `max_tokens: 5` with both, and `gr.max_decode_steps` must
+be at least 3. The vocabulary may have at most 2,097,151 tokens. With
+`constraint_mode: table`, a SID that the loaded catalog does not hold never
+matches a candidate, so listing it has no effect. With the setting off and on
+other platforms, a request with a non-empty list is refused. Requests without
+the field are unaffected.
+
+In unconstrained mode (`constraint_mode: none`), there is no catalog: the list
+only removes the listed SIDs at the third token, and the model can still
+return triples that are not items.
 
 On CUDA, a kept SID keeps the score it has without the list, equal within
 float rounding: excluded SIDs do not shift probability to their siblings. At
