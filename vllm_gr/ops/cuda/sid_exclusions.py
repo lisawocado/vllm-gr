@@ -10,7 +10,9 @@ children before it and hands the rescore three numbers per row
 (:class:`Step2Mask`): the log-sum-exp of the hidden logits and the row's slice
 of the table. :func:`rescore_sid_exclusions_` then clears banned picks by token
 id and moves the kept scores from the masked window back to the full window,
-so they equal the model's unmasked, temperature-scaled log-probabilities. The
+so they equal the model's unmasked, temperature-scaled log-probabilities. When
+banned picks took a dead row's tied slots, it puts back a legal child the op
+left out (:class:`Step2Catalog`), so the merge still reports the dead row. The
 caller owns the per-row buffers. Only the table grows with a request: it keeps
 16 bytes per SID, and its build peaks near 40 bytes per SID on the device plus
 24 bytes per SID of pinned staging. Request values never specialize a kernel,
@@ -113,6 +115,16 @@ class Step2Mask(NamedTuple):
     mass: torch.Tensor  # float32: logsumexp of the hidden logits / T; -inf if none; NaN if poisoned
     start: torch.Tensor  # int32: the row's slice start in table.banned_c
     length: torch.Tensor  # int32: the slice length; 0 when the row has no group
+
+
+class Step2Catalog(NamedTuple):
+    """The select op's step-2 children, read only when a row needs a left-out child back."""
+
+    pair_keys: torch.Tensor  # int64 [P]: ascending (root * vocab_size + a) * vocab_size + b
+    child_offsets: torch.Tensor  # int32 [P + 1]
+    children: torch.Tensor  # int32: each pair's children, in the op's tie order
+    vocab_size: int  # the table's vocabulary size
+    trie_ids: torch.Tensor | None  # int32 [rows]: each row's root; None with one root
 
 
 def empty_step2_mask(rows: int, *, device: torch.device) -> Step2Mask:
@@ -227,6 +239,16 @@ def _rescore_sid_exclusions_kernel(
     temperatures_ptr,
     temperature_count,
     top_k,
+    prefixes_ptr,
+    prefixes_stride,
+    trie_ids_ptr,
+    has_tries,
+    table_vocab,
+    pair_keys_ptr,
+    pair_count,
+    pair_steps,
+    child_offsets_ptr,
+    children_ptr,
     INVALID: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
@@ -274,6 +296,8 @@ def _rescore_sid_exclusions_kernel(
         # Pass 2 clears banned picks by token id, never by score, so a legal -inf pick stays
         # valid and still reaches the merge's dead-row error, and rescores the kept ones.
         cleared_count = tl.zeros((), dtype=tl.int32)
+        first_cleared = top_k
+        kept_dead = tl.zeros((), dtype=tl.int32)
         for chunk in range(0, top_k, BLOCK):
             k = chunk + tl.arange(0, BLOCK)
             in_k = k < top_k
@@ -298,8 +322,71 @@ def _rescore_sid_exclusions_kernel(
             tl.store(logprobs_ptr + picks, updated, mask=in_k)
             tl.store(valid_ptr + picks, valid, mask=in_k)
             cleared_count += tl.sum(cleared.to(tl.int32))
+            first_cleared = tl.minimum(first_cleared, tl.min(tl.where(cleared, k, top_k)))
+            kept_dead |= tl.max((valid & ~(tl.abs(updated) < float("inf"))).to(tl.int32))
+
+        # Pass 3: a banned pick scores -inf, so the op gave it a slot only after every legal
+        # child scoring above -inf: each legal child it left out scores -inf (a NaN logit
+        # sorts as one). Without the list the op would have returned the first of them in
+        # table order, its tie order, and the merge would report the dead row. Unless a
+        # kept pick already does, put that child back into the first cleared slot.
+        count = tl.load(counts_ptr + row)
+        restored = tl.zeros((), dtype=tl.int32)
+        if (cleared_count > 0) & (kept_dead == 0) & (count > top_k):
+            a = tl.load(prefixes_ptr + row * prefixes_stride).to(tl.int64)
+            b = tl.load(prefixes_ptr + row * prefixes_stride + 1).to(tl.int64)
+            root = tl.load(trie_ids_ptr + row, mask=has_tries != 0, other=0).to(tl.int64)
+            known = (a >= 0) & (a < table_vocab) & (b >= 0) & (b < table_vocab)
+            # The select op's step-2 pair key; keys are non-negative, so -1 finds none.
+            query = tl.where(known, (root * table_vocab + a) * table_vocab + b, -1)
+            lo = tl.zeros((), dtype=tl.int64)
+            hi = lo + pair_count
+            for _ in range(pair_steps):
+                mid = (lo + hi) // 2
+                inside = mid < hi
+                right = inside & (tl.load(pair_keys_ptr + mid, mask=inside, other=0) < query)
+                lo = tl.where(right, mid + 1, lo)
+                hi = tl.where(right, hi, mid)
+            found = lo < pair_count
+            found &= tl.load(pair_keys_ptr + lo, mask=found, other=-1) == query
+            begin = tl.load(child_offsets_ptr + lo, mask=found, other=0).to(tl.int64)
+            end = tl.load(child_offsets_ptr + lo + 1, mask=found, other=0).to(tl.int64)
+            put_back = end
+            for first_child in range(begin, end, BLOCK):
+                position = first_child + tl.arange(0, BLOCK)
+                child = tl.load(children_ptr + position, mask=position < end, other=0)
+                local = child.to(tl.int64) - vocab_offset
+                # The op skips children outside the window, so this does too.
+                in_window = (position < end) & (local >= 0) & (local < cols)
+                lo_c = tl.zeros((BLOCK,), dtype=tl.int32)
+                hi_c = lo_c + length
+                for _ in range(search_steps):
+                    mid_c = (lo_c + hi_c) // 2
+                    inside_c = in_window & (mid_c < hi_c)
+                    right_c = inside_c & (
+                        tl.load(banned_c_ptr + start + mid_c, mask=inside_c, other=0) < child
+                    )
+                    lo_c = tl.where(right_c, mid_c + 1, lo_c)
+                    hi_c = tl.where(right_c, hi_c, mid_c)
+                hit_c = in_window & (lo_c < length)
+                banned_child = hit_c & (
+                    tl.load(banned_c_ptr + start + lo_c, mask=hit_c, other=0) == child
+                )
+                # Legal children are unmasked; a positive temperature keeps -inf and NaN.
+                value = tl.load(
+                    logits_ptr + row * logits_stride + local, mask=in_window, other=0.0
+                ).to(tl.float32)
+                dead = in_window & ~banned_child & ~(value > float("-inf"))
+                put_back = tl.minimum(put_back, tl.min(tl.where(dead, position, end)))
+            if put_back < end:
+                at = row * top_k + first_cleared
+                tl.store(token_ids_ptr + at, tl.load(children_ptr + put_back))
+                # -inf, as the op scores it, rescored as the kept picks are.
+                tl.store(logprobs_ptr + at, float("-inf") - shift)
+                tl.store(valid_ptr + at, tl.full((), 1, tl.int1))
+                restored += 1
         # Keeps the op's (valid, counts) outputs consistent for any reader of the counts.
-        tl.store(counts_ptr + row, tl.load(counts_ptr + row) - cleared_count)
+        tl.store(counts_ptr + row, count - cleared_count + restored)
 
 
 def _search_steps(size: int) -> int:
@@ -411,15 +498,33 @@ def rescore_sid_exclusions_(
     valid_counts: torch.Tensor,
     temperatures: torch.Tensor,
     vocab_offset: int,
+    prefixes: torch.Tensor,
+    catalog: Step2Catalog,
 ) -> None:
     """Clear banned picks and restore full-window scores, in place.
 
-    Pass the masked ``logits``, ``vocab_offset`` and ``temperatures`` the select op read,
-    and its ``[rows, top_k]`` outputs. Cleared picks read ``INVALID_LOGIT``, and
-    ``valid_counts`` then holds the op's count minus the picks cleared here.
+    Pass the masked ``logits``, ``vocab_offset``, ``temperatures`` and ``prefixes`` the
+    select op read, its catalog and its ``[rows, top_k]`` outputs. Cleared picks read
+    ``INVALID_LOGIT``. A row whose banned picks hid its dead legal children gets the first
+    of them back in a cleared slot, scored ``-inf``, as the op without the list would
+    return it. ``valid_counts`` then holds the op's count minus the picks cleared, plus
+    the one put back.
     """
+    trie_ids = catalog.trie_ids
     rows, cols = _check_common(
-        table, logits, temperatures, step2, token_ids, logprobs, valid_mask, valid_counts
+        table,
+        logits,
+        temperatures,
+        step2,
+        token_ids,
+        logprobs,
+        valid_mask,
+        valid_counts,
+        prefixes,
+        catalog.pair_keys,
+        catalog.child_offsets,
+        catalog.children,
+        *(() if trie_ids is None else (trie_ids,)),
     )
     if token_ids.ndim != 2 or token_ids.shape[1] == 0:
         raise ValueError(f"SID exclusions: token_ids must be [rows, top_k], got {token_ids.shape}")
@@ -428,6 +533,15 @@ def rescore_sid_exclusions_(
     _check("logprobs", logprobs, torch.float32, (rows, top_k))
     _check("valid_mask", valid_mask, torch.bool, (rows, top_k))
     _check("valid_counts", valid_counts, torch.int32, (rows,))
+    if prefixes.ndim != 2 or prefixes.shape[1] < 2:
+        raise ValueError(f"SID exclusions: prefixes must be [rows, >= 2], got {prefixes.shape}")
+    _check("prefixes", prefixes, torch.int32, (rows, prefixes.shape[1]))
+    pairs = catalog.pair_keys.numel()
+    _check("catalog.pair_keys", catalog.pair_keys, torch.int64, (pairs,))
+    _check("catalog.child_offsets", catalog.child_offsets, torch.int32, (pairs + 1,))
+    _check("catalog.children", catalog.children, torch.int32, (catalog.children.numel(),))
+    if trie_ids is not None:
+        _check("catalog.trie_ids", trie_ids, torch.int32, (rows,))
     if rows == 0:
         return
     _rescore_sid_exclusions_kernel[(rows,)](
@@ -445,6 +559,17 @@ def rescore_sid_exclusions_(
         temperatures,
         temperatures.numel(),
         top_k,
+        prefixes,
+        prefixes.stride(0),
+        # One pointer type either way; with one root the kernel never reads it.
+        prefixes if trie_ids is None else trie_ids,
+        int(trie_ids is not None),
+        catalog.vocab_size,
+        catalog.pair_keys,
+        pairs,
+        _search_steps(pairs),
+        catalog.child_offsets,
+        catalog.children,
         INVALID=INVALID_LOGIT,
         BLOCK=_BLOCK,
     )
@@ -462,6 +587,13 @@ def prewarm_sid_exclusions(
     out = empty_step2_mask(1, device=device)
     prefixes = torch.zeros((1, 3), dtype=torch.int32, device=device)
     temperatures = torch.ones(1, dtype=torch.float32, device=device)
+    catalog = Step2Catalog(
+        torch.zeros(1, dtype=torch.int64, device=device),
+        torch.zeros(2, dtype=torch.int32, device=device),
+        torch.zeros(1, dtype=torch.int32, device=device),
+        1,
+        None,
+    )
     for dtype in logits_dtypes:
         logits = torch.zeros((1, 1), dtype=dtype, device=device)
         mask_sid_exclusions_(
@@ -483,5 +615,7 @@ def prewarm_sid_exclusions(
             valid_counts=torch.zeros(1, dtype=torch.int32, device=device),
             temperatures=temperatures,
             vocab_offset=0,
+            prefixes=prefixes,
+            catalog=catalog,
         )
     torch.accelerator.synchronize(device)
