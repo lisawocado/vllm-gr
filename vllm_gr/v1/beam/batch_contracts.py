@@ -40,6 +40,10 @@ DEFAULT_CONSTRAINT_RESOURCE_ID = "default"
 # Terminal codes for requests the engine refused before the session started.
 ADMISSION_REJECTED_CODE = "admission_rejected"
 PREFILL_BUDGET_EXCEEDED_CODE = "prefill_budget_exceeded"
+# Terminal code for a prompt whose own excluded_sids removed every candidate at SID step 2.
+EMPTIED_PROMPT_CODE = "excluded_sids_emptied_prompt"
+# Terminal code for a request whose final stage kept no candidate.
+NO_VALID_BEAMS_CODE = "no_valid_beams"
 # Terminal result key on ``EngineCoreOutput.kv_transfer_params``. The field is
 # untyped IPC, so every reader has to tolerate the shapes in
 # ``admission_rejection`` below.
@@ -276,6 +280,12 @@ class BeamBatchFailure(
     code: str
     message: str
     item_index: int | None
+
+
+def emptied_prompt_failure(prompt: int) -> BeamBatchFailure:
+    """The failure for a ``prompt`` whose own ``excluded_sids`` left it without a beam."""
+    message = f"excluded_sids removed every candidate of prompt {prompt} at SID step 2"
+    return BeamBatchFailure(EMPTIED_PROMPT_CODE, message, prompt)
 
 
 class BeamBatchResult(
@@ -909,6 +919,8 @@ __all__ = [
     "ADMISSION_REJECTED_CODE",
     "BEAM_BATCH_PROTOCOL_VERSION",
     "DEFAULT_CONSTRAINT_RESOURCE_ID",
+    "EMPTIED_PROMPT_CODE",
+    "NO_VALID_BEAMS_CODE",
     "SUPPORTED_BEAM_BATCH_SIZES",
     "BeamBatchFailure",
     "BeamBatchItem",
@@ -924,6 +936,7 @@ __all__ = [
     "BeamOutputSequence",
     "BeamRequestOutput",
     "GRAdmissionError",
+    "emptied_prompt_failure",
     "materialize_beam_result",
     "sequence_columns",
     "to_int64_tokens",

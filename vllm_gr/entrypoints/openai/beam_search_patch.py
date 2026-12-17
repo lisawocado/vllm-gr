@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import AsyncGenerator, Iterator, Mapping, Sequence
+from contextlib import aclosing
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
@@ -19,9 +20,9 @@ if TYPE_CHECKING:
 _ADMISSION_REJECTION_PATCH_MARKER = "_vllm_gr_admission_rejection_patch"
 _CLIENT_REQUEST_ID_PATCH_MARKER = "_vllm_gr_client_request_id_patch"
 _SUBMIT_REQUEST_ID_PATCH_MARKER = "_vllm_gr_submit_request_id_patch"
-# Per-prompt (trie_id, excluded_sids) records a split completion hands to its prompts.
-_COMPLETION_PROMPTS: ContextVar[Iterator[tuple[int | None, SidList | None]] | None] = ContextVar(
-    "completion_prompts", default=None
+# Per-prompt (index, (trie_id, excluded_sids)) records a split completion hands to its prompts.
+_COMPLETION_PROMPTS: ContextVar[Iterator[tuple[int, tuple[int | None, SidList | None]]] | None] = (
+    ContextVar("completion_prompts", default=None)
 )
 _BEAM_PREFLIGHT_COUNT: ContextVar[int | None] = ContextVar("gr_beam_preflight_count", default=None)
 _BEAM_PREFLIGHT_PATCH_MARKER = "_vllm_gr_beam_render_admission"
@@ -50,19 +51,21 @@ def beam_search_dispatch(
     # Capture at generator creation, not iteration: upstream may consume the
     # per-prompt generators concurrently or after returning a streaming response.
     records = _COMPLETION_PROMPTS.get()
+    caller_prompt = None
     if trie_ids is None and excluded_sids is None and records is not None:
         record = next(records, None)
         if record is None:
             raise RuntimeError("the completion fallback made more Beam calls than prompts")
-        trie_id, sids = record
+        index, (trie_id, sids) = record
         trie_ids = None if trie_id is None else [trie_id]
         excluded_sids = None if sids is None else [sids]
+        caller_prompt = None if sids is None else index
     from vllm_gr.config.execution import require_beam_config
     from vllm_gr.entrypoints.openai.serving_engine import beam_search
 
     require_beam_config(getattr(self.engine_client, "vllm_config", None))
     extra = {"trie_ids": trie_ids, "excluded_sids": excluded_sids}
-    return beam_search(
+    outputs = beam_search(
         self,
         prompt=prompt,
         request_id=request_id,
@@ -74,6 +77,25 @@ def beam_search_dispatch(
         data_parallel_rank=data_parallel_rank,
         **{name: value for name, value in extra.items() if value is not None},
     )
+    return outputs if caller_prompt is None else _naming_caller_prompt(outputs, caller_prompt)
+
+
+async def _naming_caller_prompt(
+    outputs: AsyncGenerator[RequestOutput, None], prompt: int
+) -> AsyncGenerator[RequestOutput, None]:
+    """Report an emptied prompt under the caller's index; its own session calls it prompt 0."""
+    from vllm_gr.entrypoints.beam_search.exceptions import (
+        BeamSearchEmptiedPromptError,
+        failure_exception,
+    )
+    from vllm_gr.v1.beam.batch_contracts import emptied_prompt_failure
+
+    async with aclosing(outputs):
+        try:
+            async for output in outputs:
+                yield output
+        except BeamSearchEmptiedPromptError as error:
+            raise failure_exception(emptied_prompt_failure(prompt)) from error
 
 
 def patch_beam_search():

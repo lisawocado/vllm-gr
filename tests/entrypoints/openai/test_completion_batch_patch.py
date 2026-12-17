@@ -385,7 +385,9 @@ def test_prefix_cache_prefill_budget_fallback_preserves_prompt_order_and_selecto
     async def original(_serving: Any, request: Any, _raw_request: Any) -> str:
         records = _COMPLETION_PROMPTS.get()
         assert records is not None
-        delegated.extend((prompt, trie_id) for prompt, (trie_id, _) in zip(request.prompt, records))
+        delegated.extend(
+            (prompt, trie_id) for prompt, (_, (trie_id, _)) in zip(request.prompt, records)
+        )
         return "per-prompt response"
 
     monkeypatch.setattr(serving, "beam_search", beam_search)
@@ -723,8 +725,70 @@ def test_fallback_carries_each_prompts_record(
     )
     serving = make_serving(engine_inputs=[0, 1], prompt_lengths={0: 10, 1: 20})
     assert asyncio.run(create_completion_batch_dispatch(serving, request)) == "per-prompt response"
-    assert [trie_id for trie_id, _ in seen] == [1, 0]
-    assert _rows([sids for _, sids in seen]) == [[_SID, _OTHER], None]
+    assert [(index, trie_id) for index, (trie_id, _) in seen] == [(0, 1), (1, 0)]
+    assert _rows([sids for _, (_, sids) in seen]) == [[_SID, _OTHER], None]
+
+
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize(  # type: ignore[misc]
+    "lists,message,engine_calls",
+    [
+        (
+            [None, [_OTHER], [_SID], None],
+            "excluded_sids removed every candidate of prompt 2 at SID step 2",
+            3,
+        ),
+        # Refused under the caller's index before any route, the fallback included.
+        ([None, [_OTHER], [[1, 2]], None], "excluded_sids[2][0] has 2 tokens; each SID needs 3", 0),
+    ],
+    ids=["emptied", "width"],
+)
+def test_fallback_errors_name_the_callers_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+    make_serving: Callable[..., _BatchSelf],
+    make_request: Callable[..., Any],
+    lists: list[Any],
+    message: str,
+    engine_calls: int,
+) -> None:
+    """Each fallback session holds one prompt, which its engine call names prompt 0."""
+    from vllm.exceptions import VLLMValidationError
+
+    from vllm_gr.config import execution
+    from vllm_gr.entrypoints.beam_search.exceptions import failure_exception
+    from vllm_gr.entrypoints.openai import serving_engine
+    from vllm_gr.entrypoints.openai.beam_search_patch import beam_search_dispatch
+    from vllm_gr.v1.beam.batch_contracts import emptied_prompt_failure
+
+    calls: list[dict[str, Any]] = []
+
+    async def engine(self: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs)
+        sids = kwargs.get("excluded_sids")
+        if sids is not None and sids[0].tolist() == [_SID]:
+            raise failure_exception(emptied_prompt_failure(0))
+        yield SimpleNamespace(prompt=None)
+
+    async def upstream(serving: Any, request: Any, raw_request: Any) -> Any:
+        """Upstream's per-prompt Beam calls and its 400 for a validation error."""
+        try:
+            for prompt in request.prompt:
+                async for _ in serving.beam_search(prompt=prompt, request_id="r", params="p"):
+                    pass
+        except VLLMValidationError as error:
+            return serving.create_error_response(str(error), status_code=400)
+        return "per-prompt response"
+
+    monkeypatch.setattr(execution, "require_beam_config", lambda config: None)
+    monkeypatch.setattr(serving_engine, "beam_search", engine)
+    monkeypatch.setattr(patch_module, "_original_create_completion", upstream)
+    # Differing prompt lengths give differing budgets, which declines the batch.
+    serving = make_serving(prompt_lengths={0: 10, 1: 20, 2: 30, 3: 40})
+    serving.beam_search = MethodType(beam_search_dispatch, serving)  # type: ignore[method-assign]
+    request = make_request(prompt=["a", "b", "c", "d"], vllm_xargs={"excluded_sids": lists})
+    assert asyncio.run(create_completion_batch_dispatch(serving, request)) == "error-response"
+    assert serving.error[0] == message and serving.error[1]["status_code"] == 400
+    assert len(calls) == engine_calls
 
 
 def test_fallback_resets_selectors_on_error(
@@ -735,7 +799,7 @@ def test_fallback_resets_selectors_on_error(
     from vllm_gr.entrypoints.openai.beam_search_patch import _COMPLETION_PROMPTS
 
     async def fail(*args: Any) -> None:
-        assert next(_COMPLETION_PROMPTS.get()) == (1, None)
+        assert next(_COMPLETION_PROMPTS.get()) == (0, (1, None))
         raise RuntimeError("upstream failure")
 
     monkeypatch.setattr(patch_module, "_original_create_completion", fail)
