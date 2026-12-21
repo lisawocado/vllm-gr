@@ -36,11 +36,13 @@ class ModelFeatures(NamedTuple):
     preserve_bf16_rounding: bool = False
     fused_qkv: bool = False
     unquantized_moe: bool = False
+    qk_norm: bool = False
 
 
 _DEFAULT_FEATURES = ModelFeatures()
 _FEATURES = {
-    "qwen3": ModelFeatures(preserve_bf16_rounding=True, fused_qkv=True),
+    "qwen2": ModelFeatures(preserve_bf16_rounding=True),
+    "qwen3": ModelFeatures(preserve_bf16_rounding=True, fused_qkv=True, qk_norm=True),
     "qwen3_moe": ModelFeatures(fused_qkv=True, unquantized_moe=True),
 }
 
