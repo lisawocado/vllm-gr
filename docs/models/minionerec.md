@@ -119,6 +119,24 @@ target's SID is already in the user's history in 154 of 4,866 Office rows
 (3.16%) and 215 of 4,533 Industrial rows (4.74%), and both sides count a hit
 there like any other.
 
+In the December 21 recheck vLLM-GR's first item was already in the history on 41.6%
+of Office rows and 37.3% of Industrial rows, against 25.2% and 14.6% for
+`evaluate.py`. The recipe's
+[unseen-items report](../../benchmarks/minionerec/README.md#unseen-items) removes
+such items from both lists after the run and scores the rows whose target is new to
+the user:
+
+| Split | Rows | Metric | vLLM-GR | `evaluate.py` | Difference |
+| --- | --- | --- | --- | --- | --- |
+| Office | 4,712 | HR@10 | 0.1481 | 0.1377 | +1.04 [+0.49, +1.61] |
+| Office | 4,712 | NDCG@10 | 0.1138 | 0.1071 | +0.67 [+0.33, +1.00] |
+| Industrial | 4,318 | HR@10 | 0.1239 | 0.1197 | +0.42 [-0.09, +0.95] |
+| Industrial | 4,318 | NDCG@10 | 0.0817 | 0.0782 | +0.35 [+0.08, +0.61] |
+
+On the same rows with the seen items left in, vLLM-GR's HR@10 is 0.1437 on Office
+and 0.1190 on Industrial. At least 40 of the 50 beams are left on every row, so
+the top 10 stays full.
+
 The two sides rank beams by different scores, so their top-10 sets differ on
 nearly every row even though the metrics agree: in the December 21 recheck they
 share 4.9 of 10 items on average on Office and 6.4 on Industrial. See

@@ -237,6 +237,29 @@ Set `MINIONEREC_DIR` to use an existing MiniOneRec checkout at the pin instead o
 shallow fetch. Each category writes `run_meta.json`, `predictions.json` and `gate.json`
 under the output folder.
 
+## Unseen items
+
+Neither `run.py` nor `evaluate.py` removes SIDs that are already in the user's history. To
+score both sides without them, from the same two files and without a GPU:
+
+```bash
+python -m benchmarks.minionerec.unseen \
+  --candidate "$WORKDIR/out/$CATEGORY/full/predictions.json" \
+  --reference "$WORKDIR/out/$CATEGORY/reference/reference.json" \
+  --minionerec-dir "$WORKDIR/MiniOneRec" \
+  --category "$CATEGORY" --out-dir "$WORKDIR/out/$CATEGORY/full"
+```
+
+`unseen.py` reads each row's history from MiniOneRec's test CSV and writes `unseen.json` and
+`unseen.md`. They hold how often each side recommends a seen SID, then the metrics as returned
+and with the seen SIDs removed, at every K that the shortest list left can fill.
+
+- Rows whose target is itself in the history are left out of these metrics: once seen SIDs
+  are removed, neither side can hit them.
+- Differences and intervals are computed as in [Compare](#compare). There is no verdict,
+  because the margin was set for the full split.
+- A SID counts as seen when any item that shares it is in the history.
+
 ## Why the rankings differ
 
 The two runs score beams by different rules. The Constraint Table backend normalizes
