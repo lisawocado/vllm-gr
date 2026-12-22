@@ -56,11 +56,31 @@ score, to `predictions.json`.
 
 ## Online serving
 
-The recipe can [run the test rows over gRPC](../../benchmarks/minionerec/README.md#run-over-grpc)
+The recipe can [run the test rows over HTTP](../../benchmarks/minionerec/README.md#run-over-http)
 with the same engine settings. Measured that way on December 22, 2026 on one
 NVIDIA L4 with vLLM 0.36.0rc0 and vLLM-GR main at 4aaaaec, CUDA graphs on (replay
 observed), over the full test splits, and compared with `evaluate.py` as under
 [Evaluation](#evaluation):
+
+| Split | Metric | HTTP | `evaluate.py` | Difference |
+| --- | --- | --- | --- | --- |
+| Office | HR@10 | 0.1675 | 0.1587 | +0.88 [+0.33, +1.44] |
+| Office | NDCG@10 | 0.1301 | 0.1247 | +0.54 [+0.26, +0.84] |
+| Industrial | HR@10 | 0.1593 | 0.1582 | +0.11 [-0.38, +0.60] |
+| Industrial | NDCG@10 | 0.1166 | 0.1176 | -0.10 [-0.34, +0.15] |
+
+vLLM-GR is no worse than `evaluate.py` at K=10 on both splits. The top-10 set is the
+same as in a local run on 78% of Office rows and 81% of Industrial rows. On the first
+512 Office rows the cause is the cache salt, which the rows of one HTTP request share:
+a local run with the same shared salts returned HTTP's ranked beams on every row. At
+batch size 1 each row has its own salt, and HTTP and a local run returned the same
+ranked beams on all 512 rows. The per-row outputs, reports and run settings are in
+[2026-12-22-l4-http](https://github.com/lisawocado/minionerec-vllm-gr-results/tree/c7d359ac6018f6987548802b85b3ea599d23a5a9/2026-12-22-l4-http).
+Those files hold NaN for the scores the server does not return. Remove the `scores` key
+before running `compare.py`, which gives no verdict on NaN scores.
+
+The recipe can also [run the test rows over gRPC](../../benchmarks/minionerec/README.md#run-over-grpc),
+which returns the beam scores too. Measured the same way on the same day:
 
 | Split | Metric | gRPC | `evaluate.py` | Difference |
 | --- | --- | --- | --- | --- |
@@ -69,7 +89,7 @@ observed), over the full test splits, and compared with `evaluate.py` as under
 | Industrial | HR@10 | 0.1588 | 0.1582 | +0.07 [-0.42, +0.55] |
 | Industrial | NDCG@10 | 0.1165 | 0.1176 | -0.11 [-0.35, +0.14] |
 
-vLLM-GR is no worse than `evaluate.py` at K=10 on both splits. The top-10 set is the
+vLLM-GR is again no worse than `evaluate.py` at K=10 on both splits. The top-10 set is the
 same as in a local run on 79% of Office rows and 81% of Industrial rows. A gRPC request
 has no cache salt: on the first 512 Office rows, a local run without salts returned the
 same ranked beams with the same scores on every row. The files are in

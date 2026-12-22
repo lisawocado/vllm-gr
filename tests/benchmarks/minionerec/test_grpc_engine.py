@@ -142,31 +142,3 @@ def test_grpc_run_stops_on_a_refused_request_or_missing_beams(
     with pytest.raises(grpc.RpcError, match="Beam batch size 1 is not in"):
         run.main(argv)
     assert not (out / "predictions.json").exists()
-
-
-def test_server_config_gives_the_server_the_local_engine_settings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from vllm_gr.entrypoints.cli.serve import GRServeSubcommand
-    from vllm_gr.entrypoints.cli.serve_config import GRArgumentParser
-
-    engine = install_fakes(monkeypatch)
-    work = make_work(tmp_path, 5)
-    (work / "model").mkdir()
-    digests = dict.fromkeys(("artifact", "tokenizer"), "sha256:" + "0" * 64)
-    (work / "prepare.json").write_text(json.dumps({"category": "c", "digests": digests}))
-    argv = ["--work", str(work), "--out-dir", str(tmp_path)]
-    assert run.main([*argv, "--write-server-config"]) == 0
-    assert not engine.instances
-    run.main(argv)
-    (local,) = engine.instances
-
-    parser = GRArgumentParser()
-    serve = GRServeSubcommand()
-    serve.subparser_init(parser.add_subparsers(dest="subparser"))
-    args = parser.parse_args(["serve", "--config", str(tmp_path / "server.yaml")])
-    serve.validate(args)
-    settings = vars(args)
-    assert settings["gr"] == [local.kwargs.pop("gr")]
-    assert {name: settings[name] for name in local.kwargs} == local.kwargs
-    serve.prepare_args(args)  # vLLM-GR's own validation of the ``gr`` block

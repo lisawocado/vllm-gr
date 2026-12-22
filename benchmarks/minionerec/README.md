@@ -174,13 +174,43 @@ measured batches; `graph_replay.dispatch_deltas` lists the counters that changed
 `ranking_metrics.py` is a port of MiniOneRec's `calc.py`: HR@K and NDCG@K for
 K in 1, 3, 5, 10, 20, 50.
 
+## Run over HTTP
+
+`run.py --url` sends the same batches to a `vllm serve --gr` server instead of a local
+engine and writes the same files, so [Compare](#compare) shows whether serving changes the
+results. Write the server's settings, then start it
+(`--gr` needs the [CLI dispatch patch](../../docs/cli/README.md#enable-gr-dispatch)):
+
+```bash
+HTTP="$WORKDIR/out/$CATEGORY/http"
+python -m benchmarks.minionerec.run --work "$WORKDIR/work/$CATEGORY" \
+  --out-dir "$HTTP" --write-server-config
+VLLM_SERVER_DEV_MODE=1 vllm serve --gr --host 127.0.0.1 --config "$HTTP/server.yaml"
+```
+
+When `http://127.0.0.1:8000/health` answers, run the rows from a second terminal:
+
+```bash
+python -m benchmarks.minionerec.run --work "$WORKDIR/work/$CATEGORY" \
+  --out-dir "$HTTP" --url http://127.0.0.1:8000
+```
+
+Give both `run.py` commands the same other flags: `server.yaml` holds the settings they
+select. `run_meta.json` records those settings without asking the server, and no GPU.
+`VLLM_SERVER_DEV_MODE=1` serves the counters behind `graph_mode` along with vLLM's other
+development routes, so keep the server on the loopback address.
+
+Two things differ from a local run. The server returns beams in rank order without scores,
+so the records have no `scores`, `reordered` is always false, and the [verdict](#verdict)
+cannot check that the scores are finite. A request has one cache salt, so the rows of a
+batch share it and can reuse the start of each other's prompts from the prefix cache, which
+[changes some beam lists](../../docs/models/minionerec.md#online-serving). `--batch-size 1`
+gives each row its own salt, as in a local run.
+
 ## Run over gRPC
 
-`run.py --url` sends the same batches to a `vllm serve --gr --grpc` server instead of a local
-engine and writes the same files, so [Compare](#compare) shows whether serving changes the
-results. Write the server's settings, then start it. `--gr` needs the
-[CLI dispatch patch](../../docs/cli/README.md#enable-gr-dispatch), and the
-[gRPC server](../../docs/serving/grpc.md) the `grpc` extra (`pip install -e ".[grpc]"`):
+The same settings also start the [gRPC server](../../docs/serving/grpc.md), which needs the
+`grpc` extra (`pip install -e ".[grpc]"`):
 
 ```bash
 GRPC="$WORKDIR/out/$CATEGORY/grpc"
@@ -196,9 +226,6 @@ terminal:
 python -m benchmarks.minionerec.run --work "$WORKDIR/work/$CATEGORY" \
   --out-dir "$GRPC" --url grpc://127.0.0.1:50051
 ```
-
-Give both `run.py` commands the same other flags: `server.yaml` holds the settings they
-select. `run_meta.json` records those settings without asking the server, and no GPU.
 
 The server returns each beam's score, so the records have the same fields as a local run's.
 Two things differ from a local run. A request has no cache salt, so all rows share the
