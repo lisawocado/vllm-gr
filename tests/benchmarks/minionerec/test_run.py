@@ -23,11 +23,6 @@ WEIGHTS = b"weights"
 WEIGHTS_SHA256 = hashlib.sha256(WEIGHTS).hexdigest()
 
 
-@pytest.fixture(autouse=True)  # type: ignore[misc]
-def pin_weights(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(upstream.WEIGHTS_SHA256, "Office_Products", WEIGHTS_SHA256)
-
-
 class FakeTokenizer:
     def get_vocab(self) -> dict[str, int]:
         return {token: i for i, token in VOCAB.items()}
@@ -84,6 +79,7 @@ def make_work(tmp_path: Path, n_rows: int) -> Path:
     prompts.write_text(json.dumps({"category": "Office_Products", "rows": rows}), encoding="utf-8")
     digests = {
         **DIGESTS,
+        "artifact": "sha256:" + "0" * 64,
         "config": "sha256:" + upstream.file_sha256(work / "model" / "config.json"),
         "tokenizer": compute_tokenizer_digest(FakeTokenizer()),
         "prompts": "sha256:" + hashlib.sha256(prompts.read_bytes()).hexdigest(),
@@ -99,6 +95,7 @@ def make_work(tmp_path: Path, n_rows: int) -> Path:
 
 
 def install_fakes(monkeypatch: pytest.MonkeyPatch) -> type[FakeEngine]:
+    monkeypatch.setitem(upstream.WEIGHTS_SHA256, "Office_Products", WEIGHTS_SHA256)
     FakeEngine.instances = []
     monkeypatch.setattr("vllm_gr.GRLLM", FakeEngine)
     monkeypatch.setattr("torch.cuda.get_device_name", lambda device: "NVIDIA L4")
