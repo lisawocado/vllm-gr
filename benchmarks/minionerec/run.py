@@ -7,7 +7,8 @@ Every engine setting lives here. Each row gets 50 beams of exactly 3 decode step
 by score; ``predictions.json`` has the shape of MiniOneRec's ``evaluate.py`` output. Beams
 follow the Constraint Table unless ``--constraint-mode none`` runs them without it, the
 unconstrained baseline that ``native_beam.py`` runs on vLLM's own Beam search. ``--url``
-sends the same batches to a ``vllm serve --gr --grpc`` started from ``--write-server-config``.
+sends the same batches to a ``vllm serve --gr`` started from ``--write-server-config``,
+over gRPC when it starts with ``grpc://`` and over HTTP otherwise.
 
     python -m benchmarks.minionerec.run --work W --out-dir O [--constraint-mode none]
 """
@@ -34,6 +35,7 @@ from benchmarks.minionerec.common import (
     run_command,
     utc_now,
 )
+from benchmarks.minionerec.http_engine import HTTPEngine
 from vllm_gr.config.models import SUPPORTED_BEAM_BATCH_SIZES
 
 if TYPE_CHECKING:
@@ -246,8 +248,10 @@ def load_prompts(prompts_path: Path, prepared: Mapping[str, Any]) -> list[dict[s
     return rows
 
 
-def connect(url: str) -> Any:
-    """The client for a running server; it needs the ``grpc`` extra."""
+def connect(url: str, model: str) -> Any:
+    """The client for a running server; ``grpc://HOST:PORT`` needs the ``grpc`` extra."""
+    if not url.startswith("grpc://"):
+        return HTTPEngine(url, model)
     from benchmarks.minionerec.grpc_engine import GRPCEngine
 
     return GRPCEngine(url.removeprefix("grpc://"))
@@ -274,7 +278,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="write the engine settings to OUT_DIR/server.yaml for `vllm serve --gr`, then stop",
     )
-    server.add_argument("--url", help="run on the server at grpc://HOST:PORT, not locally")
+    server.add_argument(
+        "--url",
+        help="run on the server at http://HOST:PORT or grpc://HOST:PORT, not on a local engine",
+    )
     args = p.parse_args(argv)
     if args.limit is not None and args.limit < 1:
         p.error("--limit must be at least 1")
@@ -339,7 +346,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     records: list[dict] = []
     batch_ms: list[float] = []
     t0 = time.perf_counter()
-    with connect(args.url) if args.url else GRLLM(**kw) as llm:
+    with connect(args.url, kw["model"]) if args.url else GRLLM(**kw) as llm:
         engine_start_s = time.perf_counter() - t0
         t1 = time.perf_counter()
         llm.beam_search(
@@ -371,6 +378,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             counters_before, graph_counters(llm), enforce_eager=args.enforce_eager
         )
 
+    if isinstance(llm, HTTPEngine):  # the server returns no scores
+        for record in records:
+            del record["scores"]
     # json.dumps, not write_json: a non-finite score must not fail after the GPU run.
     (args.out_dir / "predictions.json").write_text(
         json.dumps(records, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
