@@ -205,6 +205,38 @@ Two things differ from a local run. A request has no cache salt, so all rows sha
 prefix cache. The service does not expose the graph counters, so `graph_mode` never
 reports a replay, and `graph_replay.error` says why.
 
+## Load over gRPC
+
+`grpc_load.py` measures the latency and throughput of the same server when several callers
+send at once. Start it with the `server.yaml` of [Run over gRPC](#run-over-grpc) and two
+overrides: every batch size the test sends, and no prefix cache, so that a row the test
+repeats costs as much as a new one.
+
+```bash
+vllm serve --gr --grpc --host 127.0.0.1 --port 50051 --config "$GRPC/server.yaml" \
+  --gr.beam_batch_sizes '[1, 2, 4, 8]' --no-enable-prefix-caching
+```
+
+```bash
+python -m benchmarks.minionerec.grpc_load --work "$WORKDIR/work/$CATEGORY" \
+  --out-dir "$GRPC/load" --url grpc://127.0.0.1:50051
+```
+
+The test is a closed loop: each caller sends its next request when the last one returns. It
+measures every pair of `--batch-sizes` (rows per request, default 1, 2, 4 and 8) and
+`--concurrency` (callers, default 1, 2, 4, 8 and 16) with `--requests` requests (default
+300), no row twice within a pair. Each batch size first runs once, one request at a time and
+untimed, which compiles the kernels its prompt shapes need.
+
+It prints a table and writes `load.json` with every latency. A latency is what a caller sees:
+building the request, waiting behind the other callers, the server's work and reading the
+beams back. `changed_results` counts the requests whose beams or scores differ from the
+untimed pass. A refused or failed request stops the test.
+
+The engine [runs one Beam request at a time](../../docs/design/feature/async_scheduling.md#batch-ownership)
+and never merges two, so rows share a batch only if the caller sends them together. The test
+does not cover overload or arrivals at a fixed rate. Report speed separately from accuracy.
+
 ## Reference run
 
 The reference is MiniOneRec's own `evaluate.py`, unmodified, in the MiniOneRec environment

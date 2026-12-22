@@ -78,6 +78,34 @@ same ranked beams with the same scores on every row. The files are in
 For the interfaces in general, see the [HTTP Completions API](../serving/completions.md)
 and the [gRPC API](../serving/grpc.md).
 
+### Speed under load
+
+Speed is reported apart from accuracy. The recipe's
+[load test](../../benchmarks/minionerec/README.md#load-over-grpc) sends Office rows from
+1 to 16 callers at once, each waiting for its result before it sends the next request.
+Measured on December 22, 2026 on one NVIDIA L4 with vLLM 0.36.0rc0 and vLLM-GR main at
+4aaaaec, CUDA graphs on (prefill replay observed on every request) and the prefix cache
+off, with 300 requests per cell. Rows/s is the range over all callers and two sweeps;
+latencies are the mean of the two sweeps, p50 / p99 in ms:
+
+| Rows per request | Rows/s | 1 caller | 4 callers | 16 callers |
+| --- | --- | --- | --- | --- |
+| 1 | 22-23 | 45 / 46 | 175 / 177 | 699 / 702 |
+| 2 | 36-40 | 53 / 56 | 211 / 216 | 852 / 858 |
+| 4 | 53-55 | 73 / 81 | 298 / 319 | 1203 / 1235 |
+| 8 | 68-69 | 115 / 133 | 463 / 500 | 1854 / 1919 |
+
+The engine runs one Beam request at a time, so more callers add waiting, not throughput.
+For throughput, put more rows in a request: 8 rows give three times the rows/s of one.
+None of the 12,000 requests returned other beams or scores than the same request sent
+alone. The two sweeps differ by up to 10%, most at 2 rows per request.
+
+The full Office split, 8 rows per request from one caller, took 71 s on this server and
+53 s in the accuracy run above, which kept the prefix cache on. With the cache off, all
+4,866 rows had the same ranked beams and scores as the recipe's local run with a cache
+salt per row: HR@10 0.1683 and NDCG@10 0.1301, the same verdict. The files are in
+[2026-12-22-l4-grpc-load](https://github.com/lisawocado/minionerec-vllm-gr-results/tree/07bf90bf65f18b24af724b27d0ce014d2ada013d/2026-12-22-l4-grpc-load).
+
 ## Evaluation
 
 The [recipe](../../benchmarks/minionerec/README.md) runs MiniOneRec's own
@@ -119,7 +147,9 @@ On vLLM 0.36.0rc0, Qwen2 checkpoints load through vLLM's Transformers backend,
 so the first run used different model code. The recipe keeps vLLM's default IR
 wrapping (`ir_enable_torch_wrap` on). The
 [OneRec CUDA settings](../configuration/README.md#onerec-on-cuda) turn it off to
-stabilize BF16 Beam candidate ordering; MiniOneRec has not been run with it off.
+stabilize BF16 Beam candidate ordering. For MiniOneRec it made no difference on the Office
+split over gRPC (one L4, prefix cache off): every row had the same ranked beams and scores,
+and rows/s stayed within 3% of the [load test](#speed-under-load).
 
 For context only, the MiniOneRec paper (arXiv 2510.24431, Table 1) reports
 HR@10 0.1634 and NDCG@10 0.1242 for Office, and 0.1586 and 0.1167 for

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import msgspec
 import pytest
 import yaml
 
@@ -18,7 +19,7 @@ grpc = pytest.importorskip("grpc", minversion="1.84.0", reason="install vllm-gr[
 pytest.importorskip("google.protobuf", minversion="7.35.1", reason="install vllm-gr[grpc]")
 pytest.importorskip("smg_grpc_servicer", reason="install vllm-gr[grpc]")
 
-from benchmarks.minionerec import run
+from benchmarks.minionerec import grpc_load, run
 from tests.benchmarks.minionerec.test_run import install_fakes, make_work
 from tests.helpers.gr_config import publish_test_limits
 from vllm_gr.entrypoints.grpc.generated import vllm_engine_pb2_grpc as rpc
@@ -142,6 +143,73 @@ def test_grpc_run_stops_on_a_refused_request_or_missing_beams(
     with pytest.raises(grpc.RpcError, match="Beam batch size 1 is not in"):
         run.main(argv)
     assert not (out / "predictions.json").exists()
+
+
+def test_load_test_keeps_one_request_in_flight_per_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, core: FakeCore
+) -> None:
+    publish_test_limits(core.vllm_config, "cuda")
+    in_flight: list[int] = []  # at each arrival, the request itself included
+    waiting: set[str] = set()
+    answer = core.wait_gr_session
+
+    async def slow_answer(session_id: str, request: BeamBatchRequest) -> BeamBatchResult:
+        waiting.add(session_id)
+        in_flight.append(len(waiting))
+        await asyncio.sleep(0.05)
+        waiting.remove(session_id)
+        return await answer(session_id, request)
+
+    monkeypatch.setattr(core, "wait_gr_session", slow_answer)
+    argv = ["--work", str(make_work(tmp_path, 12)), "--out-dir", str(tmp_path), "--url", core.url]
+    argv += ["--batch-sizes", "1", "2", "--concurrency", "1", "3", "--requests", "6"]
+    assert grpc_load.main(argv) == 0
+
+    # Per batch size: an untimed pass one at a time, then one pass per concurrency.
+    passes = [in_flight[i : i + 6] for i in range(0, 36, 6)]
+    assert [max(p) for p in passes] == [1, 1, 3, 1, 1, 3]
+    prompts = [[1] * (i + 2) for i in range(12)]
+    sent = [[list(i.request.prompt_token_ids) for i in r.items] for r in core.requests]
+    assert sent[:6] == [[p] for p in prompts[:6]]
+    assert sent[18:24] == [prompts[i : i + 2] for i in range(0, 12, 2)]
+
+    cells = json.loads((tmp_path / "load.json").read_text())["cells"]
+    assert [(c["batch_size"], c["concurrency"]) for c in cells] == [(1, 1), (1, 3), (2, 1), (2, 3)]
+    for cell in cells:
+        assert len(cell["samples_ms"]) == 6 and min(cell["samples_ms"]) >= 50
+        assert cell["rows_per_s"] == pytest.approx(6 * cell["batch_size"] / cell["wall_s"])
+        assert cell["latency"]["p50"] >= 50 and cell["changed_results"] == 0
+
+
+def test_load_test_counts_results_that_change_under_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, core: FakeCore
+) -> None:
+    publish_test_limits(core.vllm_config, "cuda")
+    answer = core.wait_gr_session
+
+    async def changed_answer(session_id: str, request: BeamBatchRequest) -> BeamBatchResult:
+        result = await answer(session_id, request)
+        if len(core.requests) <= 6:
+            return result
+        (item,) = result.output.items  # the last two requests: swap the first two beams
+        first, second, *rest = item.sequences
+        item = msgspec.structs.replace(item, sequences=(second, first, *rest))
+        return msgspec.structs.replace(result, output=BeamBatchOutput(items=(item,)))
+
+    monkeypatch.setattr(core, "wait_gr_session", changed_answer)
+    argv = ["--work", str(make_work(tmp_path, 4)), "--out-dir", str(tmp_path), "--url", core.url]
+    grpc_load.main([*argv, "--batch-sizes", "1", "--concurrency", "1", "--requests", "4"])
+    (cell,) = json.loads((tmp_path / "load.json").read_text())["cells"]
+    assert cell["changed_results"] == 2
+
+
+def test_load_test_needs_new_rows_for_every_request(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["--work", str(make_work(tmp_path, 7)), "--out-dir", str(tmp_path), "--url", "grpc://x"]
+    with pytest.raises(SystemExit):
+        grpc_load.main([*argv, "--batch-sizes", "1", "2", "--requests", "4"])
+    assert "needs 8 rows, the split has 7" in capsys.readouterr().err
 
 
 def test_server_config_gives_the_server_the_local_engine_settings(
