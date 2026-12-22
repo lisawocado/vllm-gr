@@ -3,31 +3,37 @@
 
 """Run a prepared MiniOneRec category through ``GRLLM.beam_search`` (needs a GPU).
 
-Every engine setting lives here. Each row gets 50 constrained beams of exactly 3 decode
-steps, ranked by score; ``predictions.json`` has the shape of MiniOneRec's ``evaluate.py``
-output.
+Every engine setting lives here. Each row gets 50 beams of exactly 3 decode steps, ranked
+by score; ``predictions.json`` has the shape of MiniOneRec's ``evaluate.py`` output. Beams
+follow the Constraint Table unless ``--constraint-mode none`` runs them without it, the
+unconstrained baseline that ``native_beam.py`` runs on vLLM's own Beam search.
 
-    python -m benchmarks.minionerec.run --work W --out-dir O
+    python -m benchmarks.minionerec.run --work W --out-dir O [--constraint-mode none]
 """
 
 import argparse
 import json
 import os
-import subprocess
 import time
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import torch
 
 from benchmarks.baseline import write_json
+from benchmarks.minionerec.common import (
+    BEAM_WIDTH,
+    DECODE_STEPS,
+    gpu_info,
+    row_record,
+    run_command,
+    utc_now,
+)
 from vllm_gr.config.models import SUPPORTED_BEAM_BATCH_SIZES
 from vllm_gr.sampling_params import BeamSearchParams
 
-BEAM_WIDTH = 50
-DECODE_STEPS = 3
+CONSTRAINT_MODES = ("table", "none")
 GRAPH_STATS_RPC = "get_gr_beam_graph_runtime_stats"
 
 
@@ -36,24 +42,32 @@ def batch_sizes_for(rows: int, batch_size: int) -> list[int]:
 
 
 def gr_config(
-    table: Path, digests: Mapping[str, str], batch_sizes: Sequence[int], *, enforce_eager: bool
+    table: Path,
+    digests: Mapping[str, str],
+    batch_sizes: Sequence[int],
+    *,
+    enforce_eager: bool,
+    constraint_mode: str = "table",
 ) -> dict:
-    return {
+    """GR settings; ``constraint_mode="none"`` drops the table and changes nothing else."""
+    gr: dict[str, Any] = {
         "beam_graph_enabled": not enforce_eager,
         "beam_batch_sizes": list(batch_sizes),
         "worker_decision": True,
         "beam_width": [BEAM_WIDTH] * DECODE_STEPS,
         "candidate_width": [BEAM_WIDTH] * DECODE_STEPS,
         "max_decode_steps": DECODE_STEPS,
-        "constraint_mode": "table",
-        "constraint_table": {
+        "constraint_mode": constraint_mode,
+    }
+    if constraint_mode == "table":
+        gr["constraint_table"] = {
             "path": str(table.resolve()),
             "format": "constraint_table_v1",
             "backend": "cuda",
             "max_top_k": BEAM_WIDTH,
             "digests": {"artifact": digests["artifact"], "tokenizer": digests["tokenizer"]},
-        },
-    }
+        }
+    return gr
 
 
 def beam_params() -> BeamSearchParams:
@@ -95,38 +109,6 @@ def engine_kwargs(
         enforce_eager=enforce_eager,
         seed=0,
     )
-
-
-def _rank_key(score: float) -> float:
-    return score if score == score else float("-inf")  # NaN ranks last
-
-
-def row_record(
-    row: int, target: str, prompt: list[int], output: Any, tokenizer: Any, catalog_sids: set[str]
-) -> dict:
-    """One prediction record from a ``beam_search`` output (``evaluate.py`` shape plus extras).
-
-    Beams are ranked by ``cum_logprob``, highest first; equal scores keep the engine's order.
-    ``reordered`` says whether that ranking differs from the order the engine returned.
-    """
-    beams: list[tuple[list[int], float]] = []
-    for seq in output.sequences:
-        full = [int(t) for t in seq.tokens]
-        if full[: len(prompt)] != prompt or len(full) != len(prompt) + DECODE_STEPS:
-            raise RuntimeError(f"row {row}: output does not extend its prompt by 3 tokens")
-        beams.append((full[-DECODE_STEPS:], float(seq.cum_logprob)))
-    ranked = sorted(beams, key=lambda beam: _rank_key(beam[1]), reverse=True)
-    predict = ["".join(tokenizer.convert_ids_to_tokens(ids)) for ids, _ in ranked]
-    return {
-        "row": row,
-        "output": target + "\n",
-        "predict": predict,
-        "ids": [ids for ids, _ in ranked],
-        "scores": [score for _, score in ranked],
-        "invalid": sum(sid not in catalog_sids for sid in predict),
-        "unique": len(set(predict)),
-        "reordered": [ids for ids, _ in ranked] != [ids for ids, _ in beams],
-    }
 
 
 def graph_counters(llm: Any) -> list[dict] | str:
@@ -182,27 +164,6 @@ def replay_evidence(
     return evidence
 
 
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _run(cmd: list[str]) -> str | None:
-    try:
-        out = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    except OSError:  # tool not installed
-        return None
-    return out.stdout.strip() or None if out.returncode == 0 else None
-
-
-def gpu_info() -> dict:
-    smi = ["nvidia-smi", "-i", "0", "--query-gpu=driver_version", "--format=csv,noheader"]
-    return {
-        "name": torch.cuda.get_device_name(0),  # nvidia-smi ignores CUDA_VISIBLE_DEVICES
-        "driver": _run(smi),  # the same for every GPU of the host
-        "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
-    }
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--work", type=Path, required=True, help="prepare.py output folder")
@@ -212,11 +173,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--enforce-eager", action="store_true")
     p.add_argument("--max-model-len", type=int, default=1024)
     p.add_argument("--gpu-memory-utilization", type=float, default=0.8)
+    p.add_argument(
+        "--constraint-mode",
+        choices=CONSTRAINT_MODES,
+        default="table",
+        help="none runs Beam search without the Constraint Table (the unconstrained baseline)",
+    )
     args = p.parse_args(argv)
     if args.limit is not None and args.limit < 1:
         p.error("--limit must be at least 1")
     args.out_dir.mkdir(parents=True, exist_ok=True)  # fail before any GPU time
-    started = _utc_now()
+    started = utc_now()
 
     work = args.work.resolve()
     prepared = json.loads((work / "prepare.json").read_text(encoding="utf-8"))
@@ -234,6 +201,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         prepared["digests"],
         batch_sizes_for(len(rows), args.batch_size),
         enforce_eager=args.enforce_eager,
+        constraint_mode=args.constraint_mode,
     )
     kw = engine_kwargs(
         work / "model",
@@ -295,7 +263,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         {
             "runner": "benchmarks.minionerec.run",
             "started_utc": started,
-            "finished_utc": _utc_now(),
+            "finished_utc": utc_now(),
             "category": prepared["category"],
             "rows": len(rows),
             "batch_size": args.batch_size,
@@ -309,7 +277,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "transformers": transformers.__version__,
             },
             "vllm_gr": {
-                "describe": _run(
+                "describe": run_command(
                     ["git", "-C", vllm_gr_dir, "describe", "--always", "--dirty", "--abbrev=40"]
                 ),
                 "version": getattr(vllm_gr, "__version__", None),

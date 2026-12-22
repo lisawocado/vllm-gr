@@ -2,7 +2,9 @@
 
 This folder measures HR@K and NDCG@K of the public MiniOneRec Office and
 Industrial checkpoints on vLLM-GR's Constraint Table path, and compares them with
-MiniOneRec's own `evaluate.py` on the same rows.
+MiniOneRec's own `evaluate.py` on the same rows. An
+[unconstrained baseline](#unconstrained-baseline) runs the same prompts without the
+Constraint Table on vLLM-GR and on vLLM's own Beam search.
 
 ## Requirements
 
@@ -58,6 +60,12 @@ files at their pinned revision on every run, skipping finished files (the path o
 builds its prompts and prefix tree inside its run; on the vLLM-GR side `prepare.py`
 builds them beforehand and is not in `vllm_gr_run_s`. Report speed separately from
 accuracy.
+
+With `UNCONSTRAINED=1`, the script also runs the
+[unconstrained baseline](#unconstrained-baseline) after the comparison and writes it to
+`$WORKDIR/out/<category>/unconstrained/`: `vllm_gr/` and `vllm/` hold each side's run and
+its report against `evaluate.py`, and `vllm_gr_vs_vllm/` the report of the two against each
+other.
 
 ## convert_catalog.py
 
@@ -147,7 +155,9 @@ on the Constraint Table path (beam width 50, three steps). It needs a CUDA GPU w
 compute capability 8.0 or higher. It owns every engine setting. Flags: `--work` and
 `--out-dir` (required); `--limit N` runs the first N rows; `--batch-size` (default 8,
 1 to 8); `--enforce-eager`; `--max-model-len` (default 1024); `--gpu-memory-utilization`
-(default 0.8).
+(default 0.8); `--constraint-mode` (`table`, the default, or `none` for the
+[unconstrained baseline](#unconstrained-baseline), which sets `gr.constraint_mode: none`,
+drops `gr.constraint_table` and changes no other setting).
 
 It writes `predictions.json` and `run_meta.json`. In `predictions.json`, `output` and
 `predict` are as in MiniOneRec's `evaluate.py` output, and each row also has `row`, `ids`,
@@ -213,6 +223,38 @@ than 10 beams, or a beam score that is NaN or infinite, on either side. A file w
 - The verdict is one-sided on purpose: the two sides score beams by different rules
   ([below](#why-the-rankings-differ)), so a difference in either direction is expected
   and reported, and vLLM-GR scoring higher is not a claim of better accuracy.
+
+## Unconstrained baseline
+
+The baseline runs the same prompts with no catalog constraint, on vLLM-GR
+(`run.py --constraint-mode none`) and on vLLM's own `LLM.beam_search` (`native_beam.py`),
+with the same checkpoint, beam width 50, three steps, temperature 0, `ignore_eos` and no
+length penalty. `native_beam.py` runs in the vLLM-GR environment, so both sides use the same
+vLLM. It sets `VLLM_PLUGINS` to an empty string before vLLM loads, so vLLM loads no plugin,
+vLLM-GR's included, and it stops if a vLLM-GR module was loaded anyway. `run_recipe.sh`
+runs both with `UNCONSTRAINED=1`; by hand, from the repository root:
+
+```bash
+UNC="$WORKDIR/out/$CATEGORY/unconstrained"
+python -m benchmarks.minionerec.run --work "$WORKDIR/work/$CATEGORY" \
+  --out-dir "$UNC/vllm_gr" --constraint-mode none
+python -m benchmarks.minionerec.native_beam --work "$WORKDIR/work/$CATEGORY" \
+  --out-dir "$UNC/vllm"
+```
+
+`native_beam.py` takes `--limit`, `--max-model-len` and `--gpu-memory-utilization` like
+`run.py`, and `--concurrency` (default 512), the rows per `beam_search` call, which bounds
+memory; each row keeps its own cache salt, as in `run.py`. Its `predictions.json` has
+`run.py`'s record shape. Unlike vLLM-GR's, vLLM's Beam search does not repeat bit for bit,
+even on the same GPU: two runs in one session gave different top-10 lists on 103 of 512 Office
+rows, with the same HR@10 and NDCG@10 within 0.0003.
+
+Compare each side with `evaluate.py` as in [Compare](#compare), and the two sides with
+each other by passing vLLM's `predictions.json` as `--reference`; there the
+[verdict](#verdict) asks whether vLLM-GR is no worse than vLLM's Beam search at K=10.
+Neither side is expected to meet the verdict against `evaluate.py`, which constrains its
+decoding to catalog SIDs: without a catalog, most beams are not catalog SIDs, and
+`compare.py` counts them.
 
 ## CI accuracy gate
 

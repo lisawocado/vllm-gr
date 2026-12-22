@@ -44,7 +44,7 @@ The settings live in the recipe's `run.py` and follow the
 | --- | --- |
 | Beam width and candidate width | 50 at each of 3 steps |
 | `max_decode_steps` | 3 |
-| `constraint_mode` | `table`, built from the category's item info file |
+| `constraint_mode` | `table`, built from the category's item info file (`none` for the [unconstrained baseline](#unconstrained-beam-search)) |
 | `BeamSearchParams` | `max_tokens=3`, `begin_token=None`, `end_token=None`, `length_penalty=0.0` |
 
 ## Offline inference
@@ -123,3 +123,31 @@ The two sides rank beams by different scores, so their top-10 sets differ on
 nearly every row even though the metrics agree: in the December 21 recheck they
 share 4.9 of 10 items on average on Office and 6.4 on Industrial. See
 [Why the rankings differ](../../benchmarks/minionerec/README.md#why-the-rankings-differ).
+
+### Unconstrained Beam search
+
+The recipe's [unconstrained baseline](../../benchmarks/minionerec/README.md#unconstrained-baseline)
+runs the same prompts and Beam settings without the constraint table, on vLLM-GR
+(`gr.constraint_mode: none`) and on vLLM's own `LLM.beam_search` with vLLM's plugins
+turned off. Measured on December 22, 2026 on one NVIDIA L4 with vLLM 0.36.0rc0 and
+vLLM-GR at 1b70631, vLLM-GR with CUDA graphs on (replay observed), over the full test
+splits; that vLLM run used a separate environment without vLLM-GR. The difference is vLLM-GR minus vLLM, in percentage points, with
+paired 95% intervals; the constraint table run is from the same session:
+
+| Split | Metric | vLLM-GR, no table | vLLM `beam_search` | Difference | vLLM-GR, table | `evaluate.py` |
+| --- | --- | --- | --- | --- | --- | --- |
+| Office | HR@10 | 0.1017 | 0.1025 | -0.08 [-0.18, +0.02] | 0.1683 | 0.1587 |
+| Office | NDCG@10 | 0.0702 | 0.0710 | -0.08 [-0.14, -0.03] | 0.1301 | 0.1247 |
+| Industrial | HR@10 | 0.1061 | 0.1057 | +0.04 [+0.00, +0.11] | 0.1586 | 0.1582 |
+| Industrial | NDCG@10 | 0.0718 | 0.0715 | +0.03 [-0.01, +0.07] | 0.1166 | 0.1176 |
+
+Without the table, vLLM-GR is no worse than vLLM's Beam search at K=10 on both
+splits by the recipe's verdict, with vLLM as the reference, and the two return
+the same top item on 98% of Office rows and 97% of Industrial rows. Neither
+meets the verdict against `evaluate.py`, which constrains its decoding to
+catalog SIDs: both are 5.2 to 5.7 points lower on HR@10. Without a catalog the
+checkpoints often generate text, such as a brand name, instead of a SID, so
+77% of the top-10 beams on Office and 74% on Industrial are not catalog SIDs,
+on both engines. Serve these checkpoints with the constraint table. The per-row
+outputs, reports and run settings are in
+[2026-12-22-l4-unconstrained](https://github.com/lisawocado/minionerec-vllm-gr-results/tree/6cd631d0aaf13ad373340b15e7e1c851cdd7ffcc/2026-12-22-l4-unconstrained).

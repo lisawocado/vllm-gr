@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from benchmarks.minionerec import run
+from benchmarks.minionerec import common, run
 from vllm_gr.sampling_params import BeamSearchParams
 
 pytestmark = [pytest.mark.cpu_test, pytest.mark.l1]
@@ -98,6 +98,15 @@ def test_gr_config_follows_graph_mode_and_carries_the_table(tmp_path: Path) -> N
         "constraint_mode": "table", "constraint_table": {"path": str(table.resolve()),
         "format": "constraint_table_v1", "backend": "cuda", "max_top_k": 50,
         "digests": {"artifact": "sha256:a", "tokenizer": "sha256:b"}}}  # fmt: skip
+
+
+def test_gr_config_without_the_table_changes_only_the_constraint(tmp_path: Path) -> None:
+    table = tmp_path / "t.safetensors"
+    with_table = run.gr_config(table, DIGESTS, [2, 8], enforce_eager=False)
+    none = run.gr_config(table, DIGESTS, [2, 8], enforce_eager=False, constraint_mode="none")
+    assert none.pop("constraint_mode") == "none" and "constraint_table" not in none
+    del with_table["constraint_mode"], with_table["constraint_table"]
+    assert none == with_table
 
 
 def test_beam_params_run_exactly_three_unsentineled_steps() -> None:
@@ -190,10 +199,26 @@ def test_gpu_info_names_the_gpu_of_this_process(monkeypatch: pytest.MonkeyPatch)
     host = "NVIDIA A100-SXM4-40GB, 580.82.07\nNVIDIA L4, 580.82.07"  # nvidia-smi's order
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
     monkeypatch.setattr("torch.cuda.get_device_name", lambda device: ["NVIDIA L4"][device])
-    monkeypatch.setattr(run, "_run", lambda cmd: host if "name" in str(cmd) else "580.82.07")
-    assert run.gpu_info() == {
+    monkeypatch.setattr(common, "run_command", lambda c: host if "name" in str(c) else "580.82.07")
+    assert common.gpu_info() == {
         "name": "NVIDIA L4", "driver": "580.82.07", "cuda_visible_devices": "1",
     }  # fmt: skip
+
+
+def test_main_constraint_mode_none_runs_without_the_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = install_fakes(monkeypatch)
+    work, out = make_work(tmp_path, 3), tmp_path / "out"
+    with pytest.raises(SystemExit):
+        run.main(["--work", str(work), "--out-dir", str(out), "--constraint-mode", "trie"])
+    run.main(["--work", str(work), "--out-dir", str(out), "--constraint-mode", "none"])
+    (llm,) = engine.instances
+    assert llm.kwargs["gr"]["constraint_mode"] == "none"
+    assert "constraint_table" not in llm.kwargs["gr"]
+    assert llm.calls == [["warmup0", "warmup1", "warmup2"], ["row0", "row1", "row2"]]
+    assert json.loads((out / "run_meta.json").read_text())["gr"] == llm.kwargs["gr"]
+    assert json.loads((out / "predictions.json").read_text())[0]["invalid"] == 49
 
 
 def test_row_record_ranks_beams_by_score_keeping_engine_order_on_ties() -> None:
