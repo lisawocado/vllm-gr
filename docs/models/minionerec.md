@@ -56,8 +56,27 @@ score, to `predictions.json`.
 
 ## Online serving
 
-The HTTP path has not been run for this model. For the interface in general,
-see the [HTTP Completions API](../serving/completions.md).
+The recipe can [run the test rows over gRPC](../../benchmarks/minionerec/README.md#run-over-grpc)
+with the same engine settings. Measured that way on December 22, 2026 on one
+NVIDIA L4 with vLLM 0.36.0rc0 and vLLM-GR main at 4aaaaec, CUDA graphs on (replay
+observed), over the full test splits, and compared with `evaluate.py` as under
+[Evaluation](#evaluation):
+
+| Split | Metric | gRPC | `evaluate.py` | Difference |
+| --- | --- | --- | --- | --- |
+| Office | HR@10 | 0.1677 | 0.1587 | +0.90 [+0.33, +1.46] |
+| Office | NDCG@10 | 0.1302 | 0.1247 | +0.55 [+0.27, +0.85] |
+| Industrial | HR@10 | 0.1588 | 0.1582 | +0.07 [-0.42, +0.55] |
+| Industrial | NDCG@10 | 0.1165 | 0.1176 | -0.11 [-0.35, +0.14] |
+
+vLLM-GR is no worse than `evaluate.py` at K=10 on both splits. The top-10 set is the
+same as in a local run on 79% of Office rows and 81% of Industrial rows. A gRPC request
+has no cache salt: on the first 512 Office rows, a local run without salts returned the
+same ranked beams with the same scores on every row. The files are in
+[2026-12-22-l4-grpc](https://github.com/lisawocado/minionerec-vllm-gr-results/tree/4974dea070e7f3e1a3d72edf049762f612674733/2026-12-22-l4-grpc).
+
+For the interfaces in general, see the [HTTP Completions API](../serving/completions.md)
+and the [gRPC API](../serving/grpc.md).
 
 ## Evaluation
 

@@ -174,6 +174,37 @@ measured batches; `graph_replay.dispatch_deltas` lists the counters that changed
 `ranking_metrics.py` is a port of MiniOneRec's `calc.py`: HR@K and NDCG@K for
 K in 1, 3, 5, 10, 20, 50.
 
+## Run over gRPC
+
+`run.py --url` sends the same batches to a `vllm serve --gr --grpc` server instead of a local
+engine and writes the same files, so [Compare](#compare) shows whether serving changes the
+results. Write the server's settings, then start it. `--gr` needs the
+[CLI dispatch patch](../../docs/cli/README.md#enable-gr-dispatch), and the
+[gRPC server](../../docs/serving/grpc.md) the `grpc` extra (`pip install -e ".[grpc]"`):
+
+```bash
+GRPC="$WORKDIR/out/$CATEGORY/grpc"
+python -m benchmarks.minionerec.run --work "$WORKDIR/work/$CATEGORY" \
+  --out-dir "$GRPC" --write-server-config
+vllm serve --gr --grpc --host 127.0.0.1 --port 50051 --config "$GRPC/server.yaml"
+```
+
+When the server logs `Server is ready to accept requests`, run the rows from a second
+terminal:
+
+```bash
+python -m benchmarks.minionerec.run --work "$WORKDIR/work/$CATEGORY" \
+  --out-dir "$GRPC" --url grpc://127.0.0.1:50051
+```
+
+Give both `run.py` commands the same other flags: `server.yaml` holds the settings they
+select. `run_meta.json` records those settings without asking the server, and no GPU.
+
+The server returns each beam's score, so the records have the same fields as a local run's.
+Two things differ from a local run. A request has no cache salt, so all rows share the
+prefix cache. The service does not expose the graph counters, so `graph_mode` never
+reports a replay, and `graph_replay.error` says why.
+
 ## Reference run
 
 The reference is MiniOneRec's own `evaluate.py`, unmodified, in the MiniOneRec environment

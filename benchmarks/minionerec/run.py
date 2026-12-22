@@ -6,7 +6,8 @@
 Every engine setting lives here. Each row gets 50 beams of exactly 3 decode steps, ranked
 by score; ``predictions.json`` has the shape of MiniOneRec's ``evaluate.py`` output. Beams
 follow the Constraint Table unless ``--constraint-mode none`` runs them without it, the
-unconstrained baseline that ``native_beam.py`` runs on vLLM's own Beam search.
+unconstrained baseline that ``native_beam.py`` runs on vLLM's own Beam search. ``--url``
+sends the same batches to a ``vllm serve --gr --grpc`` started from ``--write-server-config``.
 
     python -m benchmarks.minionerec.run --work W --out-dir O [--constraint-mode none]
 """
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+import yaml
 
 from benchmarks.baseline import write_json
 from benchmarks.minionerec.common import (
@@ -164,6 +166,13 @@ def replay_evidence(
     return evidence
 
 
+def connect(url: str) -> Any:
+    """The client for a running server; it needs the ``grpc`` extra."""
+    from benchmarks.minionerec.grpc_engine import GRPCEngine
+
+    return GRPCEngine(url.removeprefix("grpc://"))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--work", type=Path, required=True, help="prepare.py output folder")
@@ -179,6 +188,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="table",
         help="none runs Beam search without the Constraint Table (the unconstrained baseline)",
     )
+    server = p.add_mutually_exclusive_group()
+    server.add_argument(
+        "--write-server-config",
+        action="store_true",
+        help="write the engine settings to OUT_DIR/server.yaml for `vllm serve --gr`, then stop",
+    )
+    server.add_argument("--url", help="run on the server at grpc://HOST:PORT, not locally")
     args = p.parse_args(argv)
     if args.limit is not None and args.limit < 1:
         p.error("--limit must be at least 1")
@@ -212,6 +228,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         gpu_memory_utilization=args.gpu_memory_utilization,
         enforce_eager=args.enforce_eager,
     )
+    if args.write_server_config:
+        config = args.out_dir / "server.yaml"
+        config.write_text(yaml.safe_dump(kw, sort_keys=False), encoding="utf-8")
+        print(f"wrote {config}")
+        return 0
     params = beam_params()
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
@@ -229,7 +250,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     records: list[dict] = []
     batch_ms: list[float] = []
     t0 = time.perf_counter()
-    with GRLLM(**kw) as llm:
+    with connect(args.url) if args.url else GRLLM(**kw) as llm:
         engine_start_s = time.perf_counter() - t0
         t1 = time.perf_counter()
         llm.beam_search(
@@ -262,6 +283,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.out_dir / "run_meta.json",
         {
             "runner": "benchmarks.minionerec.run",
+            "url": args.url,
             "started_utc": started,
             "finished_utc": utc_now(),
             "category": prepared["category"],
@@ -282,7 +304,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ),
                 "version": getattr(vllm_gr, "__version__", None),
             },
-            "gpu": gpu_info(),
+            "gpu": None if args.url else gpu_info(),  # the server may be on another host
             "engine_kwargs": {k: v for k, v in kw.items() if k != "gr"},
             "gr": gr,
             "engine_start_s": round(engine_start_s, 2),
