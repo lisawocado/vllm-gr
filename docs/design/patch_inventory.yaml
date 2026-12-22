@@ -195,6 +195,7 @@ patches:
   - tests/config/test_scheduler_selection.py
   - tests/v1/core/test_gr_waiting_queues.py
   - tests/v1/engine/test_gr_async_scheduler.py
+  - tests/v1/engine/test_beam_interleaving.py
   - tests/patch/test_patch_initialization.py::test_engine_patch_plan_keeps_native_scheduler_classes_unchanged
   - tests/mlu/scheduler/test_mlu_scheduler.py
   - tests/mlu/e2e/test_beam_reorder_mlu.py

@@ -76,6 +76,8 @@ class DeploymentOptions:
     candidate_width: tuple[int, ...] | None = None
     result_width: int | None = None
     beam_only: bool = False
+    greedy_steps_between_beams: int = 0
+    """Ordinary steps between Beam batches when both are active; 0 rejects the overlap."""
     prefill_graph_enabled: bool = True
     dense_prefill: str = "off"
     prefill_token_buckets: tuple[int, ...] | None = DEFAULT_PREFILL_TOKEN_BUCKETS
@@ -151,6 +153,11 @@ class DeploymentOptions:
                 "gr.topk_keep must be in 1..256 and topk_select must be "
                 "i32, i64, flash, flash_wide or flash_sliced"
             )
+        steps = self.greedy_steps_between_beams
+        if type(steps) is not int or steps < 0:
+            raise ValueError("gr.greedy_steps_between_beams requires a nonnegative integer")
+        if steps and self.beam_only:
+            raise ValueError("gr.greedy_steps_between_beams requires gr.beam_only: false")
         for key in (
             "beam_only",
             "prefill_graph_enabled",
@@ -551,6 +558,8 @@ class GRConfig:
         self._resolve_beam_widths()
         if self.deployment.beam_only and self.beam_max_width is None:
             raise ValueError("gr.beam_only requires a configured Beam width")
+        if self.deployment.greedy_steps_between_beams and self.user_kv.enabled:
+            raise ValueError("gr.greedy_steps_between_beams requires gr.user_kv.enabled: false")
         if self.beam_graph_widths is not None and (
             self.beam_max_width is None or max(self.beam_graph_widths) > self.beam_max_width
         ):

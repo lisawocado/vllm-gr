@@ -227,7 +227,9 @@ Scheduler classes are never modified. Native FCFS and priority queues keep
 their identity and methods. Empty queues and a single waiting owner take
 the direct path. Other batches are suspended only where present. The
 scheduler defers new arrivals at `_enqueue_waiting_request` until the native
-pass exits and preserves native reordering of remaining requests. Beam
+pass exits and preserves native reordering of remaining requests. With
+`gr.greedy_steps_between_beams`, running ordinary requests also leave
+`Scheduler.running` for a Beam pass and return when it exits. Beam
 uses the standard async scheduler or an explicit platform composition
 with GRSchedulerMixin. Engines without Beam retain their native scheduler selection.
 The manager prompt guard persists across output handling. The coordinator

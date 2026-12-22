@@ -15,6 +15,11 @@ set to `false`. The scheduler rejects ordinary generation before dispatch
 to the worker. Other platforms default to `false` and can opt in to Beam-only
 admission by setting `gr.beam_only: true`.
 
+By default, an ordinary request that arrives while a Beam request is active is
+rejected, and the reverse. The experimental `gr.greedy_steps_between_beams`
+setting accepts both. See
+[overlapping ordinary and Beam requests](../design/feature/async_scheduling.md#overlapping-ordinary-and-beam-requests).
+
 ## Load and override a configuration
 
 ### Example

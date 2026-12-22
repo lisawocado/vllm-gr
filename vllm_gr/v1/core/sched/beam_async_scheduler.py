@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -124,15 +124,27 @@ def _owner_holds_native_kv(scheduler: Any, owner: GRSessionState) -> bool:
     )
 
 
+def _owner_started(scheduler: Any, owner: GRSessionState) -> bool:
+    return (
+        bool(owner.issued_stages)
+        or owner.resource_status is not GRResourceStatus.RUNNING
+        or _owner_holds_native_kv(scheduler, owner)
+    )
+
+
+def _is_ordinary(request: Request) -> bool:
+    return getattr(request, "gr_batch_request", None) is None
+
+
+def _has_ordinary_requests(scheduler: Any) -> bool:
+    return any(map(_is_ordinary, scheduler.requests.values()))
+
+
 def _admit_owner(scheduler: Any) -> GRSessionState | None:
     sessions = _sessions(scheduler)
     owner_id = getattr(scheduler, "_gr_owner", None)
     owner = None if owner_id is None else sessions.get(owner_id)
-    if owner is not None and (
-        owner.issued_stages
-        or owner.resource_status is not GRResourceStatus.RUNNING
-        or _owner_holds_native_kv(scheduler, owner)
-    ):
+    if owner is not None and _owner_started(scheduler, owner):
         return owner
     waiting = (
         session
@@ -155,6 +167,46 @@ def _admit_owner(scheduler: Any) -> GRSessionState | None:
     session.owner_generation = generation
     session.resource_status = GRResourceStatus.RUNNING
     return session
+
+
+def _interleave_owner(scheduler: Any) -> GRSessionState | None:
+    """Choose this pass's Beam batch, or None to run ordinary requests.
+
+    A batch runs to completion once started. Between batches, ordinary requests
+    get ``gr.greedy_steps_between_beams`` passes. Their running members keep
+    their KV and request slots while a batch runs.
+    """
+    scheduler._gr_hold_new_ordinary = False
+    sessions = _sessions(scheduler)
+    if not sessions:
+        return None
+    owner_id = getattr(scheduler, "_gr_owner", None)
+    owner = None if owner_id is None else sessions.get(owner_id)
+    if owner is not None and _owner_started(scheduler, owner):
+        return owner
+    unpaused = scheduler.pause_state == PauseState.UNPAUSED
+    if not _has_ordinary_requests(scheduler):
+        # Ordinary requests that arrive during this batch get their steps after it.
+        scheduler._gr_greedy_steps_left = scheduler._gr_greedy_steps
+        return _admit_owner(scheduler) if unpaused else owner
+    if not unpaused or scheduler._gr_greedy_steps_left > 0:
+        if unpaused:
+            scheduler._gr_greedy_steps_left -= 1
+        return None
+    owner = _admit_owner(scheduler)
+    if owner is None:
+        return None
+    try:
+        fits = _first_prefill_cache_pins(scheduler, owner, None) is not None
+    except GRAdmissionError:
+        fits = True  # gr_admission repeats the check and reports the failure.
+    if not fits:
+        # Running ordinary requests continue and free slots and KV as they finish.
+        # Holding back new ones keeps them from taking what the batch waits for.
+        scheduler._gr_hold_new_ordinary = True
+        return None
+    scheduler._gr_greedy_steps_left = scheduler._gr_greedy_steps
+    return owner
 
 
 @contextmanager
@@ -387,17 +439,54 @@ def _user_kv_allocation(
 
 
 @contextmanager
+def _ordinary_admission(scheduler: Any) -> Iterator[None]:
+    """Hide waiting Beam batches from a pass that runs ordinary requests."""
+    if not getattr(scheduler, "_gr_greedy_steps", 0) or not _sessions(scheduler):
+        yield
+        return
+    candidates: Iterable[Request] = scheduler.requests.values()
+    if scheduler._gr_hold_new_ordinary:
+        # A waiting request that holds KV has to finish before it frees any. Listing
+        # running requests lets one preempted in this pass keep its queue position.
+        candidates = [*scheduler.kv_holding_waiting, *scheduler.running]
+    admitted = {request.request_id for request in candidates if _is_ordinary(request)}
+    with _isolate_waiting_requests(
+        (scheduler.waiting, scheduler.kv_holding_waiting, scheduler.async_kv_waiting),
+        admitted,
+        scheduler.requests,
+        policy=scheduler.policy,
+    ):
+        yield
+
+
+@contextmanager
+def _pause_ordinary(scheduler: Any, owner_ids: Collection[str]) -> Iterator[None]:
+    """Keep running ordinary requests, which retain their KV, out of a Beam pass."""
+    paused = [r for r in scheduler.running if r.request_id not in owner_ids]
+    if not paused:
+        yield
+        return
+    scheduler.running = [r for r in scheduler.running if r.request_id in owner_ids]
+    try:
+        yield
+    finally:
+        scheduler.running = paused + scheduler.running
+
+
+@contextmanager
 def gr_admission(scheduler: Any) -> Iterator[None]:
     """Gate native selection and reserve the full logical KV extent on first allocation."""
+    if getattr(scheduler, "_gr_greedy_steps", 0):
+        owner = _interleave_owner(scheduler)
     # A paused step can drain an owner, but only an unpaused step admits one.
-    if scheduler.pause_state == PauseState.UNPAUSED:
+    elif scheduler.pause_state == PauseState.UNPAUSED:
         owner = _admit_owner(scheduler)
     else:
         owner_id = getattr(scheduler, "_gr_owner", None)
         owner = None if owner_id is None else _sessions(scheduler).get(owner_id)
     cache = get_user_kv_cache(scheduler)
     if owner is None:
-        with _user_kv_allocation(scheduler, None, cache):
+        with _ordinary_admission(scheduler), _user_kv_allocation(scheduler, None, cache):
             yield
         return
     budget = scheduler.max_num_scheduled_tokens
@@ -450,7 +539,10 @@ def gr_admission(scheduler: Any) -> Iterator[None]:
 
     owner_ids = owner.request_ids
     owner_id_set = frozenset(owner_ids)
-    with _user_kv_allocation(scheduler, owner, cache, planned_prefill=issue and planned_user_kv):
+    with (
+        _user_kv_allocation(scheduler, owner, cache, planned_prefill=issue and planned_user_kv),
+        _pause_ordinary(scheduler, owner_id_set),
+    ):
         allocate = manager.allocate_slots
 
         def reserve(request, num_new_tokens, *args, **kwargs):

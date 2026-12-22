@@ -285,6 +285,10 @@ class GRSchedulerMixin(_SchedulerBase):
     vllm_config: VllmConfig
     requests: dict[str, Request]
     _gr_pending_enqueues: list[Request] | None = None
+    # gr.greedy_steps_between_beams; 0 keeps ordinary and Beam requests apart.
+    _gr_greedy_steps: int = 0
+    _gr_greedy_steps_left: int = 0
+    _gr_hold_new_ordinary: bool = False
 
     add_gr_session = gr_sessions.add_gr_session
     can_issue_gr_stage = gr_sessions.can_issue_gr_stage
@@ -298,6 +302,9 @@ class GRSchedulerMixin(_SchedulerBase):
         config = args[0] if args else kwargs.get("vllm_config")
         if config is not None:
             validate_gr_execution_config(config)
+            self._gr_greedy_steps = GRConfig.from_vllm_config(
+                config
+            ).deployment.greedy_steps_between_beams
         super().__init__(*args, **kwargs)
 
     def has_requests(self) -> bool:
@@ -319,7 +326,13 @@ class GRSchedulerMixin(_SchedulerBase):
         ):
             raise GRAdmissionError("gr.beam_only accepts only GR Beam requests")
         sessions = getattr(self, "_gr_v1_sessions", {})
-        if (batch_request is None and sessions) or (
+        if self._gr_greedy_steps:
+            # An open input stream can hold KV that a waiting batch needs indefinitely.
+            if (batch_request is None and request.resumable and sessions) or (
+                batch_request is not None and any(r.resumable for r in self.requests.values())
+            ):
+                raise GRAdmissionError("GR Beam requests cannot mix with streaming-input requests")
+        elif (batch_request is None and sessions) or (
             batch_request is not None
             and any(getattr(r, "gr_batch_request", None) is None for r in self.requests.values())
         ):
@@ -401,7 +414,7 @@ class GRSchedulerMixin(_SchedulerBase):
         self.kv_cache_manager.coordinator.cache_blocks = cached_patch[1]
         try:
             with gr_sessions.gr_admission(self):
-                if getattr(self, "_gr_owner", None) is not None:
+                if self._gr_greedy_steps or getattr(self, "_gr_owner", None) is not None:
                     self._gr_pending_enqueues = []
                 output = super().schedule(throttle_prefills=throttle_prefills)
             gr_stages = {}

@@ -43,6 +43,35 @@ of the owning batch can await acknowledgement. The scheduler selects waiting
 batches when unpaused and can reconsider its selection until the first stage
 is issued.
 
+### Overlapping ordinary and Beam requests
+
+By default the scheduler rejects a Beam batch while ordinary requests are
+active, and the reverse. `gr.greedy_steps_between_beams: N` is an experimental
+alternative that accepts both and never puts them in the same step:
+
+- A waiting Beam batch pauses the running ordinary requests until it finishes.
+  They keep their KV blocks, request slots and last sampled token, then resume.
+- After each batch, ordinary requests run for `N` steps before the next batch.
+  New ordinary requests can join in those steps.
+- A batch needs one free request slot per prompt and KV for its full extent.
+  If they are not free, running ordinary requests continue and new ones wait
+  until the batch fits.
+
+Small values favor Beam latency, and large values favor ordinary decoding. Beam
+prompts sent in one
+[prompt list](../../serving/completions.md#batching-several-prompts-in-one-http-request)
+share their steps, so they also pause ordinary requests once instead of once each.
+
+Current limits:
+
+- `N` is fixed and does not follow the queue lengths.
+- Priority orders Beam batches among themselves and ordinary requests among
+  themselves. It does not order one kind against the other.
+- `gr.user_kv` cannot be combined with this setting.
+- Streaming-input requests are still rejected while the other kind is active.
+- Native Ascend serves only Beam requests, so it rejects the setting. MLU uses
+  the same scheduler but has not been tested with it.
+
 ### Native request accounting
 
 The native scheduler tracks one request per prompt and allocates paged KV for
