@@ -9,12 +9,10 @@ import json
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 from transformers import AutoTokenizer
 
 from benchmarks.minionerec import upstream
-from benchmarks.minionerec.common import row_record
 from benchmarks.minionerec.prompts import INSTRUCTION, prompt_ids, user_prompt
 from benchmarks.minionerec.run import beam_params
 from examples.online_serving.demo.recommender import Recommender
@@ -70,8 +68,3 @@ class Model(Recommender):
 
     def prompt(self, codes: Sequence[str]) -> tuple[str, list[int]]:
         return INSTRUCTION + user_prompt(codes), prompt_ids(self.tokenizer, codes)
-
-    def read(self, ids: list[int], output: Any) -> list[str]:
-        """The recipe's own ranking, which also checks that each beam has three tokens."""
-        ranked = row_record(0, "", ids, output, self.tokenizer, set())["ids"]
-        return [self.tokenizer.decode(tokens) for tokens in ranked]

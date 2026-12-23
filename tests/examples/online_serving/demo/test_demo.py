@@ -8,6 +8,7 @@ import threading
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
+from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,8 +38,7 @@ def demo() -> server.Demo:
 
 @pytest.fixture  # type: ignore[misc]
 def url(demo: server.Demo) -> Iterator[str]:
-    handler = type("TestHandler", (server.Handler,), {"demo": demo})
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as http:
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(server.Handler, demo=demo)) as http:
         thread = threading.Thread(target=http.serve_forever)
         thread.start()
         yield f"http://127.0.0.1:{http.server_address[1]}"
@@ -69,10 +69,9 @@ def test_answers_name_items_by_position_and_leave_other_codes_as_text(demo: serv
     items = demo.model.items
     for mode in demo.backends:
         answer = demo.recommend([3, 4, 5], mode)
-        output, _ = demo.backends[mode].ask(answer["request"]["ids"], demo.model.params)
-        best = sorted(output.sequences, key=lambda beam: -beam.cum_logprob)
+        beams, _ = demo.backends[mode].ask(answer["request"]["ids"], demo.model.params)
         codes = [items[c]["code"] if isinstance(c, int) else c for c in answer["candidates"]]
-        assert codes == ["<{}><{}>".format(*beam.tokens[-2:]) for beam in best]
+        assert codes == ["<{}><{}>".format(*beam) for beam in beams]
         assert any(isinstance(c, str) for c in answer["candidates"]) == (mode == "none")
     assert demo.position[items[16]["code"]] == 9  # a shared code: the first item stands for both
 
@@ -101,15 +100,18 @@ def test_http_answers_and_refusals(url: str, demo: server.Demo) -> None:
     for body in refused:
         assert call(ask, body)[0] == 400, body
     assert call(ask, {"history": [1], "mode": "table"}, "text/plain")[0] == 415
-    assert call(url + "/server.py")[0] == 404
-    with urllib.request.urlopen(url) as page:
-        assert page.read() == server.PAGE.read_bytes()
+    for path in ("/app.js", "/index.html", "/"):
+        with urllib.request.urlopen(url + path) as page:
+            assert page.read() == (server.PAGE / (path[1:] or "index.html")).read_bytes()
+    for path in ("/server.py", "/../server.py"):
+        with pytest.raises(urllib.error.HTTPError, match="404"):
+            urllib.request.urlopen(url + path)
 
 
 def test_backend_sends_the_models_beams_to_vllm_gr(core: FakeCore) -> None:  # noqa: F811
     publish_test_limits(core.vllm_config, "cuda")
-    output, sent = server.Backend(core.url).ask([1, 2, 3], minionerec.Model.params)
-    assert len(output.sequences) == 50 and output.sequences[0].tokens == [1, 2, 3, 10, 11, 12]
+    beams, sent = server.Backend(core.url).ask([1, 2, 3], minionerec.Model.params)
+    assert len(beams) == 50 and beams[0] == [10, 11, 12]
     [request] = sent["request"]["requests"]
     assert request["tokenized"]["input_ids"] == [1, 2, 3]
     assert request["beam_search"]["beam_width"] == 50 and sent["ms"] > 0
@@ -124,30 +126,26 @@ def test_a_server_that_is_gone_is_reported(url: str, demo: server.Demo) -> None:
 
 def test_a_recording_holds_the_live_answers(tmp_path: Path, demo: server.Demo) -> None:
     saved = json.loads(record.save(tmp_path, record.record(demo, 2, "a test")).read_text())
-    live = demo.describe()
-
-    def titles(store: dict[str, Any], candidates: list[Any]) -> list[str]:
-        return [store["items"][c]["title"] if isinstance(c, int) else c for c in candidates]
-
-    position = {item["title"]: i for i, item in enumerate(live["items"])}
+    assert saved.items() >= demo.describe().items()
     assert len(saved["answers"]) == 3 + 9 + (3 + 2 + 2) + (2 + 1 + 1)
     for key, answer in saved["answers"].items():
-        history = [position[title] for title in titles(saved, [int(i) for i in key.split()])]
         for mode in demo.backends:
-            now = demo.recommend(history, mode)
-            assert titles(saved, answer[mode]["candidates"]) == titles(live, now["candidates"])
+            now = demo.recommend([int(i) for i in key.split()], mode)
+            assert answer[mode]["candidates"] == now["candidates"]
             assert answer["request"] == now["request"]
-    for old, new in zip(live["examples"], saved["examples"], strict=True):
-        assert titles(live, [*old["history"], old["next"]]) == titles(
-            saved, [*new["history"], new["next"]]
-        )
-    record.save(tmp_path, saved)
-    record.save(tmp_path, saved | {"store": "Tool shed"})
-    names = [entry["name"] for entry in json.loads((tmp_path / "index.json").read_text())]
-    assert names == ["Toy: Fruit stand", "Toy: Tool shed"]
 
 
-def test_minionerec_uses_the_recipes_prompt_and_ranking(
+def test_a_new_recording_joins_the_others(tmp_path: Path) -> None:
+    index = tmp_path / "index.json"
+    index.write_text(json.dumps([{"name": "Video", "url": "story.mp4"}]))
+    toy_store = {"name": "Toy", "store": "Fruit stand"}
+    for recording in (toy_store, toy_store, toy_store | {"store": "Tool shed"}):
+        record.save(tmp_path, recording)
+    names = [entry["name"] for entry in json.loads(index.read_text())]
+    assert names == ["Video", "Toy: Fruit stand", "Toy: Tool shed"]
+
+
+def test_minionerec_uses_the_recipes_prompt_and_products(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     category = "Office_Products"
@@ -177,6 +175,4 @@ def test_minionerec_uses_the_recipes_prompt_and_ranking(
     assert model.shelf == [1, 0]  # one common product for each first-level code
     text, ids = model.prompt(codes[:2])
     assert ids == prompt_ids(tokenizer, codes[:2]) and tokenizer.decode(ids) == text
-    beams = [SimpleNamespace(tokens=[*ids, *b"abc"], cum_logprob=-2.0)]
-    beams += [SimpleNamespace(tokens=[*ids, *b"xyz"], cum_logprob=-1.0)] * 49
-    assert model.read(ids, SimpleNamespace(sequences=beams)) == ["xyz"] * 49 + ["abc"]
+    assert model.read([[*b"xyz"], [*b"abc"]]) == ["xyz", "abc"]

@@ -9,7 +9,6 @@ import argparse
 import random
 import time
 from collections.abc import Callable, Sequence
-from types import SimpleNamespace
 from typing import Any
 
 from examples.online_serving.demo.recommender import Recommender
@@ -54,16 +53,13 @@ class Backend:
         self.mode, self.asked = mode, 0
         self.delay: Callable[[], float] = lambda: 0.0
 
-    def ask(self, ids: list[int], params: BeamSearchParams) -> tuple[Any, dict[str, Any]]:
+    def ask(
+        self, ids: list[int], params: BeamSearchParams
+    ) -> tuple[list[list[int]], dict[str, Any]]:
         self.asked += 1
         time.sleep(self.delay())
-        codes = [(100 + i // 4, 200 + i % 4) for i in range(17)]
+        codes = [[100 + i // 4, 200 + i % 4] for i in range(17)]
         beams = random.Random(str(ids)).sample(codes, params.beam_width)
         if self.mode == "none":
-            beams = [(a, 999) if a == 101 else (a, b) for a, b in beams]
-        sequences = [
-            SimpleNamespace(tokens=[*ids, *beam], cum_logprob=-float(i))
-            for i, beam in enumerate(beams)
-        ]
-        sent = {"ms": 1.5, "rpc": "toy", "request": {"ids": ids}, "reply": {}}
-        return SimpleNamespace(sequences=sequences[::-1]), sent
+            beams = [[a, 999] if a == 101 else [a, b] for a, b in beams]
+        return beams, {"ms": 1.5, "rpc": "toy", "request": {"ids": ids}, "reply": {}}

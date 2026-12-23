@@ -16,18 +16,21 @@ import json
 import threading
 import time
 from collections.abc import Sequence
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import grpc
 from google.protobuf.json_format import MessageToDict
 
-from benchmarks.minionerec.grpc_engine import GRPCEngine
 from examples.online_serving.demo.recommender import Recommender
+from vllm_gr.entrypoints.grpc.generated import vllm_engine_pb2 as pb
+from vllm_gr.entrypoints.grpc.generated.vllm_engine_pb2_grpc import VllmEngineStub
+from vllm_gr.sampling_params import BeamSearchParams
 
-PAGE = Path(__file__).with_name("index.html")
-FILES = {"/": (PAGE, "text/html"), "/icons.js": (PAGE.with_name("icons.js"), "text/javascript")}
+PAGE = Path(__file__).with_name("page")
 MAX_PICKS = 100
 
 
@@ -36,27 +39,41 @@ class Backend:
 
     def __init__(self, url: str) -> None:
         self.url = url
-        self.engine = GRPCEngine(url.removeprefix("grpc://"))
-        self.send = self.engine.stub.GenerateBatch
-        self.engine.stub.GenerateBatch = self._keep
+        self.stub = VllmEngineStub(grpc.insecure_channel(url.removeprefix("grpc://")))
         self.lock = threading.Lock()  # the engine runs one Beam request at a time
 
-    def _keep(self, request: Any, timeout: float) -> Any:
-        self.request, self.reply = request, self.send(request, timeout=timeout)
-        return self.reply
-
-    def ask(self, ids: list[int], params: Any) -> tuple[Any, dict[str, Any]]:
-        """The Beam output, and the request and reply exactly as they were sent."""
+    def ask(
+        self, ids: list[int], params: BeamSearchParams
+    ) -> tuple[list[list[int]], dict[str, Any]]:
+        """The generated tokens of each beam in the engine's order, which is best first, and the
+        request and reply exactly as they were sent.
+        """
+        request = pb.GenerateRequest(
+            tokenized=pb.TokenizedInput(input_ids=ids),
+            sampling_params=pb.SamplingParams(
+                max_tokens=params.max_tokens,
+                temperature=params.temperature,
+                ignore_eos=params.ignore_eos,
+            ),
+            beam_search=pb.BeamSearchOptions(
+                beam_width=params.beam_width, length_penalty=params.length_penalty
+            ),
+        )
+        batch = pb.BatchGenerateRequest(requests=[request])
         with self.lock:
             start = time.perf_counter()
-            [output] = self.engine.beam_search([{"prompt_token_ids": ids}], params, "full")
+            reply = self.stub.GenerateBatch(batch, timeout=600)
             ms = (time.perf_counter() - start) * 1000
-            return output, {
-                "ms": round(ms, 1),
-                "rpc": f"{self.url} GenerateBatch",
-                "request": MessageToDict(self.request, preserving_proto_field_name=True),
-                "reply": MessageToDict(self.reply, preserving_proto_field_name=True),
-            }
+
+        [item] = reply.items
+        tokens = list(item.beams.output_ids)
+        beams = [tokens[start:end] for start, end in pairwise(item.beams.output_offsets)]
+        return beams, {
+            "ms": round(ms, 1),
+            "rpc": f"{self.url} GenerateBatch",
+            "request": MessageToDict(batch, preserving_proto_field_name=True),
+            "reply": MessageToDict(reply, preserving_proto_field_name=True),
+        }
 
 
 class Demo:
@@ -92,33 +109,31 @@ class Demo:
             raise ValueError("history must hold positions in items")
         codes = [self.model.items[i]["code"] for i in history][-self.model.max_history :]
         text, ids = self.model.prompt(codes)
-        output, sent = self.backends[mode].ask(ids, self.model.params)
-        codes = self.model.read(ids, output)
+        beams, sent = self.backends[mode].ask(ids, self.model.params)
+        codes = self.model.read(beams)
         return {"candidates": [self.position.get(c, c) for c in codes], "prompt": text, **sent}
 
 
-class Handler(BaseHTTPRequestHandler):
-    demo: Demo
+class Handler(SimpleHTTPRequestHandler):
+    """The files in ``page/``, and the two addresses that the page asks for its data."""
 
-    def _reply(self, status: int, body: bytes, kind: str = "application/json") -> None:
+    def __init__(self, *args: Any, demo: Demo) -> None:
+        self.demo = demo
+        super().__init__(*args, directory=str(PAGE))
+
+    def _json(self, status: int, value: Any) -> None:
+        body = json.dumps(value).encode()
         self.send_response(status)
-        self.send_header("Content-Type", f"{kind}; charset=utf-8")
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, status: int, value: Any) -> None:
-        self._reply(status, json.dumps(value).encode())
-
     def do_GET(self) -> None:
-        if self.path in FILES:
-            file, kind = FILES[self.path]
-            self._reply(200, file.read_bytes(), kind)
-        elif self.path == "/api/store":
+        if self.path == "/api/store":
             self._json(200, self.demo.describe())
         else:
-            self._json(404, {"error": "not found"})
+            super().do_GET()
 
     def do_POST(self) -> None:
         if self.path != "/api/recommend":
@@ -168,8 +183,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="the page has no login: keep it local")
     parser.add_argument("--port", type=int, default=8800)
     demo, args = build(parser, argv)
-    handler = type("DemoHandler", (Handler,), {"demo": demo})
-    with ThreadingHTTPServer((args.host, args.port), handler) as server:
+    with ThreadingHTTPServer((args.host, args.port), partial(Handler, demo=demo)) as server:
         print(f"open http://{args.host}:{server.server_address[1]}", flush=True)
         try:
             server.serve_forever()

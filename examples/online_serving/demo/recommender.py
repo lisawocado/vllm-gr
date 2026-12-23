@@ -41,7 +41,6 @@ class Recommender:
         """The prompt for a history, oldest first: as text, and as the token ids to send."""
         raise NotImplementedError
 
-    def read(self, ids: list[int], output: Any) -> list[str]:
-        """The codes the model wrote after the prompt ``ids``, best first."""
-        best = sorted(output.sequences, key=lambda beam: beam.cum_logprob, reverse=True)
-        return [self.tokenizer.decode(beam.tokens[len(ids) :]) for beam in best]
+    def read(self, beams: list[list[int]]) -> list[str]:
+        """The codes the model wrote. ``beams`` holds the generated tokens, best first."""
+        return [self.tokenizer.decode(beam) for beam in beams]

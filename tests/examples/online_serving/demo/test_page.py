@@ -7,6 +7,7 @@
 Skipped unless Playwright is there: ``pip install playwright && playwright install chromium``.
 """
 
+import json
 import random
 import shutil
 import threading
@@ -77,7 +78,7 @@ def test_what_the_list_follows_every_change(page: Any, url: str, demo: server.De
     assert shown(page) == expected(demo, [4, 5], hidden=(3,))
     click(page, "Put back: Fruit 3")
     assert shown(page) == expected(demo, [3, 4, 5])
-    click(page, "Edit")
+    click(page, "Edit the shelf")
     click(page, "Move earlier: Fruit 5")
     assert shown(page) == expected(demo, [3, 5, 4])
     click(page, "Remove: Fruit 3")
@@ -90,7 +91,7 @@ def test_what_the_list_follows_every_change(page: Any, url: str, demo: server.De
     page.locator("#table").uncheck()
     assert shown(page) == expected(demo, [5, 4, 17], "none")
     assert "of these 10 are not products" in page.locator("#message").inner_text()
-    click(page, "Clear")
+    click(page, "Empty the shelf")
     assert page.locator("#list li").count() == 0
 
 
@@ -108,7 +109,9 @@ def test_why_says_where_a_product_would_be_without_each_purchase(
     for rest in ([4, 5], [3, 5], [3, 4]):
         other = expected(demo, rest, hidden=(3, 4, 5), most=99)
         place = other.index(first) + 1 if first in other else 0
-        want.append({0: "not in the answers", 1: "no change"}.get(place, f"number {place}"))
+        want.append(
+            {0: "not be recommended", 1: "still be number 1"}.get(place, f"be number {place}")
+        )
     assert page.locator(".why strong").all_text_contents() == want
 
 
@@ -130,6 +133,30 @@ def test_rules_hide_what_is_bought_or_out_of_stock(page: Any, url: str, demo: se
     page.locator("#showSeen").check()
     marked = page.locator("#list .seen .place").evaluate_all("all => all.map(e => e.title)")
     assert set(marked) <= {"Fruit 3", "Fruit 4", "Fruit 5"} and marked
+
+
+def test_the_next_purchase_is_shown_under_its_question(
+    page: Any,
+    url: str,  # noqa: F811
+    demo: server.Demo,  # noqa: F811
+) -> None:
+    titles = [item["title"] for item in demo.model.items]
+    best = expected(demo, [3, 4, 5])
+    absent = next(i for i in range(6, 16) if titles[i] not in best)
+    for next_item, verdict, marked in (
+        (titles.index(best[1]), "The model got it right: this is number 2 above.", [best[1]]),
+        (absent, "The model missed it: this is not in the list above.", []),
+        (4, "It is on the shelf already", []),
+    ):
+        demo.model.examples = [{"history": [3, 4, 5], "next": next_item}]
+        page.goto(url)
+        shown(page)
+        answer = page.locator("#bought-next")
+        assert not answer.is_visible()
+        click(page, "What did they really buy next?")
+        assert titles[next_item] in answer.inner_text() and verdict in answer.inner_text()
+        assert page.locator("#list .next .place").evaluate_all("e => e.map(e => e.title)") == marked
+        assert page.inner_text("#message") == ""
 
 
 def test_a_variant_of_a_purchase_is_told_apart(page: Any, url: str, demo: server.Demo) -> None:  # noqa: F811
@@ -168,23 +195,27 @@ def test_a_recording_shows_only_saved_answers(
     tmp_path: Path,
     demo: server.Demo,  # noqa: F811
 ) -> None:
-    for file, _ in server.FILES.values():
-        shutil.copy(file, tmp_path)
+    shutil.copytree(server.PAGE, tmp_path, dirs_exist_ok=True)
     record.save(tmp_path / "recorded", record.record(demo, 2, "a test"))
+    index = tmp_path / "recorded/index.json"
+    links = [{"name": "Watch the video", "url": "story.mp4"}]
+    index.write_text(json.dumps([*json.loads(index.read_text()), *links]))
     handler = partial(SimpleHTTPRequestHandler, directory=str(tmp_path))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as http:
         threading.Thread(target=http.serve_forever).start()
         try:
             page.goto(f"http://127.0.0.1:{http.server_address[1]}")
             assert shown(page) == expected(demo, [3, 4, 5])
-            assert "recorded" in page.locator("#badge").inner_text()
+            assert "No model runs on this page" in page.locator("#badge").inner_text()
+            link = page.get_by_role("link", name="Watch the video", exact=True)
+            assert link.get_attribute("href") == "story.mp4"
             click(page, "Leave out: Fruit 4")
             assert shown(page) == expected(demo, [3, 5], hidden=(4,))
             click(page, "Add a product")
             picks = page.locator("#picks button")
             assert not picks.first.is_enabled()  # no saved answer for this shelf and one more
-            click(page, "Edit")
-            click(page, "Clear")
+            click(page, "Edit the shelf")
+            click(page, "Empty the shelf")
             picks.nth(1).click()
             picks.nth(0).click()
             assert shown(page) == expected(demo, [1, 0])

@@ -6,13 +6,14 @@ list move. MiniOneRec is the first model. [Another model](#add-your-model) takes
 
 | On the page | Question it answers |
 | --- | --- |
-| Pick another shopper, or fill the shelf yourself with Edit and + | What does the model recommend? |
+| Pick another shopper, or fill the shelf yourself | What does the model recommend? |
 | Tap a purchase to leave it out, or open a recommendation | What changes without this purchase? |
 | Bought products are hidden, and any product can be marked as out of stock | What is left under the store's rules? |
 | Switch off "Only products in the store" | What does the Constraint Table do? |
+| "What did they really buy next?" | Was the model right for this shopper? |
+| "For engineers", at the bottom | What exactly was sent and answered, and how long did it take? |
 
-The last section of the page shows the exact request, the answer and the time, with a
-download button.
+"What is this?" at the top of the page explains it to a first-time visitor.
 
 ## Run it with MiniOneRec
 
@@ -34,9 +35,10 @@ python -m examples.online_serving.demo.server --work "$WORK" \
   --minionerec-dir /path/to/MiniOneRec --url grpc://127.0.0.1:50051
 ```
 
-For the switch "Only products in the store", start another vLLM-GR server with `--constraint-mode none` in its
-settings and pass it as `--unconstrained-url`. The constraint is an engine setting, so one
-server cannot do both. On one GPU, give each `--gpu-memory-utilization 0.4`.
+For the switch "Only products in the store", start another vLLM-GR server with
+`--constraint-mode none` in its settings and pass it as `--unconstrained-url`. The constraint is
+an engine setting, so one server cannot do both. On one GPU, give each
+`--gpu-memory-utilization 0.4`.
 
 One server fits in 8 GB of GPU memory. With `--gpu-memory-utilization 0.33`, an L4 (24 GB) used
 at most 7,054 MiB and gave the same answers on 200 test rows. A real 8 GB card is untested.
@@ -69,10 +71,11 @@ class Model(Recommender):
 
 That is all the page needs. `examples` adds real shoppers, `shelf` picks the products offered
 before a search, and `read` can be replaced when a beam holds more than the code.
-[minionerec.py](minionerec.py) uses all of these.
+[minionerec.py](minionerec.py) is a complete example.
 [toy.py](../../../tests/examples/online_serving/demo/toy.py), the made-up model of the tests,
 has codes of two tokens. To call something other than gRPC, replace `Backend` in
-[server.py](server.py).
+[server.py](server.py). For drawings that fit your products, see
+[pictures.js](page/pictures.js).
 
 The model must know your products: their semantic IDs have to come from the tokenizer it was
 trained with.
@@ -80,17 +83,22 @@ trained with.
 ## Show it without a GPU
 
 `record.py` takes the options of `server.py`, asks for a fixed set of shopping lists and
-saves the answers to `recorded/`:
+saves the answers to `page/recorded/`:
 
 ```bash
 python -m examples.online_serving.demo.record --gpu "one L4" --work "$WORK" \
   --minionerec-dir /path/to/MiniOneRec --url grpc://127.0.0.1:50051
-python -m http.server 8800 --directory examples/online_serving/demo
+python -m http.server 8800 --directory examples/online_serving/demo/page
 ```
 
 The page then says that it is a recording, with the date and the GPU. It offers only steps
 with a saved answer, and greys out the rest. A recording contains product titles, so check that
-you may publish them.
+you may publish them. To publish the page, copy the `page` folder to any web host. An entry with
+a `url` in `recorded/index.json` adds a link to the top of the page:
+
+```json
+{"name": "Watch the video", "url": "video.mp4"}
+```
 
 ## Limits
 
