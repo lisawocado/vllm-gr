@@ -23,6 +23,7 @@ from vllm_gr.constraints.backend import (
     validate_select_inputs,
 )
 from vllm_gr.constraints.readiness import ReadinessCase, run_device_readiness
+from vllm_gr.constraints.sid_lookup import AbsentSidLog
 from vllm_gr.ops.cuda.rec_constrained_topk import (
     _rec_constrained_topk_cuda_out_unchecked,
     rec_constrained_topk_cuda,
@@ -59,6 +60,7 @@ class CUDAConstraintBackend:
         "_prefix2_value_offsets",
         "_prefix2_values",
         "_state",
+        "absent_sids",
         "vocab_slice",
     )
 
@@ -95,6 +97,8 @@ class CUDAConstraintBackend:
         self._prefix2_values: torch.Tensor | None = prefix2_values
         self._info = info
         self.vocab_slice = vocab_slice
+        #: Set by the runner when requests may carry ``excluded_sids``.
+        self.absent_sids: AbsentSidLog | None = None
         self._state = _BackendState.INITIALIZING
 
     @property
@@ -463,6 +467,7 @@ class CUDAConstraintBackend:
         self._prefix1_pair_keys = None
         self._prefix2_value_offsets = None
         self._prefix2_values = None
+        self.absent_sids = None
         self._state = _BackendState.CLOSED
 
 

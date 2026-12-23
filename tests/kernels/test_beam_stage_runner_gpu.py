@@ -1398,6 +1398,11 @@ def test_runner_excludes_sids_at_step_two(monkeypatch, graph, widths, factors):
     worker = catalog_worker(_EXCLUSION_BASE, graph=graph, capture=graph)
     calls: list[str] = []
     replays: list[int] = []
+    # The catalog check sees each session's lists once, and a session without lists never.
+    checked: list[list[int]] = []
+    current_backend(worker.constraint_backend).absent_sids = SimpleNamespace(
+        check=lambda lists: checked.append([root for root, sids in lists if sids is not None])
+    )
 
     def recorder(name, original):
         def record(*args, **kwargs):
@@ -1435,6 +1440,7 @@ def test_runner_excludes_sids_at_step_two(monkeypatch, graph, widths, factors):
         # (1, 2, 0) would gain 0.33 if its row were renormalized without (1, 2, 1).
         _assert_expected(got, want, excludes)
         results.append(got)
+    assert checked == [[0], [1, 0]]
     plain, mixed, _, after = results
     assert set(_FIRST) <= {sequence for sequence, _ in plain[0]}
     assert len(mixed[0]) < len(plain[0])
