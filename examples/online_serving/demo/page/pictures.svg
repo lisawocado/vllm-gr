@@ -214,6 +214,65 @@
     <circle cx="32" cy="13" r="2" fill="#fff"/>
     <path d="M32 24v14a9 9 0 0 1-18 0v-3" fill="none" stroke="#4a5160" stroke-width="5"/>
   </symbol>
+  <symbol id="gamepad" viewBox="0 0 64 64">
+    <path d="M18 20h28c8 0 13 25 9 29-4 3-9-3-13-8H22c-4 5-9 11-13 8-4-4 1-29 9-29z" fill="var(--color, #5f82c4)"/>
+    <path d="M16 29.7h10M21 24.7v10" fill="none" stroke="#fff" stroke-width="3.4"/>
+    <circle cx="43" cy="26" r="2.2" fill="#fff"/>
+    <circle cx="47" cy="30" r="2.2" fill="#fff"/>
+    <circle cx="43" cy="34" r="2.2" fill="#fff"/>
+    <circle cx="39" cy="30" r="2.2" fill="#fff"/>
+  </symbol>
+  <symbol id="console" viewBox="0 0 64 64">
+    <rect x="6" y="18" width="52" height="28" rx="6" fill="#4a5160"/>
+    <rect x="17" y="22" width="30" height="20" rx="1" fill="#c5dfcf"/>
+    <rect x="6" y="18" width="9" height="28" rx="4" fill="#5f82c4"/>
+    <rect x="49" y="18" width="9" height="28" rx="4" fill="#dd8468"/>
+    <circle cx="10.5" cy="26" r="2" fill="#fff"/>
+    <circle cx="53.5" cy="37" r="2" fill="#fff"/>
+  </symbol>
+  <symbol id="game" viewBox="0 0 64 64">
+    <rect x="14" y="7" width="36" height="50" rx="3" fill="var(--color, #5fa39b)"/>
+    <rect x="18" y="7" width="32" height="9" fill="#000" opacity="0.13"/>
+    <rect x="20" y="19" width="27" height="34" rx="1" fill="#f5f6f8"/>
+    <path d="M33.5 25l3 6.4 7 .9-5.1 4.8 1.3 7-6.2-3.4-6.2 3.4 1.3-7-5.1-4.8 7-.9z" fill="#e2b44f"/>
+  </symbol>
+  <symbol id="headset" viewBox="0 0 64 64">
+    <path d="M13 38v-6a19 19 0 0 1 38 0v6" fill="none" stroke="#4a5160" stroke-width="5"/>
+    <rect x="8" y="34" width="11" height="18" rx="4" fill="var(--color, #dd8468)"/>
+    <rect x="45" y="34" width="11" height="18" rx="4" fill="var(--color, #dd8468)"/>
+    <path d="M50 52c-2 5-8 6-14 5" fill="none" stroke="#4a5160" stroke-width="2.6"/>
+    <circle cx="35" cy="57" r="3" fill="#4a5160"/>
+  </symbol>
+  <symbol id="keyboard" viewBox="0 0 64 64">
+    <rect x="6" y="19" width="52" height="27" rx="4" fill="#4a5160"/>
+    <rect x="10" y="23" width="4.8" height="4.8" rx="1" fill="#dd8468"/>
+    <rect x="16.4" y="23" width="4.8" height="4.8" rx="1" fill="#c8ccd3"/>
+    <rect x="22.8" y="23" width="4.8" height="4.8" rx="1" fill="#c8ccd3"/>
+    <rect x="29.2" y="23" width="4.8" height="4.8" rx="1" fill="#c8ccd3"/>
+    <rect x="35.6" y="23" width="4.8" height="4.8" rx="1" fill="#c8ccd3"/>
+    <rect x="42" y="23" width="4.8" height="4.8" rx="1" fill="#dd8468"/>
+    <rect x="48.4" y="23" width="4.8" height="4.8" rx="1" fill="#c8ccd3"/>
+    <rect x="10" y="29.6" width="4.8" height="4.8" rx="1" fill="#c8ccd3"/>
+    <rect x="16.4" y="29.6" width="4.8" height="4.8" rx="1" fill="#c8ccd3"/>
+    <rect x="22.8" y="29.6" width="4.8" height="4.8" rx="1" fill="#c8ccd3"/>
+    <rect x="29.2" y="29.6" width="4.8" height="4.8" rx="1" fill="#c8ccd3"/>
+    <rect x="35.6" y="29.6" width="4.8" height="4.8" rx="1" fill="#dd8468"/>
+    <rect x="42" y="29.6" width="4.8" height="4.8" rx="1" fill="#c8ccd3"/>
+    <rect x="48.4" y="29.6" width="4.8" height="4.8" rx="1" fill="#c8ccd3"/>
+    <rect x="18" y="37" width="28" height="4.8" rx="1" fill="#c8ccd3"/>
+  </symbol>
+  <symbol id="mouse" viewBox="0 0 64 64">
+    <path d="M32 16c0-8 8-3 8-10" fill="none" stroke="#8a919d" stroke-width="2.4"/>
+    <rect x="19" y="14" width="26" height="42" rx="13" fill="var(--color, #4a5160)"/>
+    <path d="M32 15v14M20 31h24" fill="none" stroke="#fff" stroke-width="1.6" opacity="0.4"/>
+    <rect x="30" y="20" width="4" height="8" rx="2" fill="#dd8468"/>
+  </symbol>
+  <symbol id="memory" viewBox="0 0 64 64">
+    <path d="M20 8h19l10 10v34a4 4 0 0 1-4 4H20a4 4 0 0 1-4-4V12a4 4 0 0 1 4-4z" fill="var(--color, #4a5160)"/>
+    <path d="M23 14v9M29 14v9M35 14v9" fill="none" stroke="#e2b44f" stroke-width="3.6"/>
+    <rect x="22" y="31" width="21" height="18" rx="2" fill="#fff"/>
+    <path d="M26 37h13M26 43h8" fill="none" stroke="#b4bac4" stroke-width="2"/>
+  </symbol>
   <symbol id="box" viewBox="0 0 64 64">
     <path d="M32 8 54 19 32 30 10 19z" fill="#e0be86"/>
     <path d="M10 19 32 30v26L10 45z" fill="#c99f5e"/>

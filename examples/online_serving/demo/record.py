@@ -50,8 +50,14 @@ def record(demo: Demo, picks: int, gpu: str) -> dict[str, Any]:
         answers[" ".join(map(str, history))] = answer
         if done % 100 == 0:
             print(f"{done} histories", flush=True)
+    # Products that never appear are left empty: a big catalog would make a slow page.
+    used = {*store["shelf"], *(i for e in store["examples"] for i in (*e["history"], e["next"]))}
+    for answer in answers.values():
+        used.update(c for mode in demo.backends for c in answer[mode]["candidates"])
+    codes = {store["items"][i]["code"] for i in used if isinstance(i, int)}
+    items = [item if item["code"] in codes else {} for item in store["items"]]
     recorded = {"date": datetime.date.today().isoformat(), "gpu": gpu}
-    return store | {"recorded": recorded, "answers": answers}
+    return store | {"items": items, "recorded": recorded, "answers": answers}
 
 
 def save(folder: Path, recording: dict[str, Any]) -> Path:

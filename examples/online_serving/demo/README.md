@@ -2,7 +2,8 @@
 
 A web page for trying a generative recommendation model on vLLM-GR. A shelf holds what a
 shopper bought, and the list below it shows ten recommendations. Change the shelf and watch the
-list move. MiniOneRec is the first model. [Another model](#add-your-model) takes one Python file.
+list move. MiniOneRec is the first model, and [a video game model](#run-it-with-a-second-model)
+by another author is the second. [Your own model](#add-your-model) takes one Python file.
 
 | On the page | Question it answers |
 | --- | --- |
@@ -46,6 +47,37 @@ at most 7,054 MiB and gave the same answers on 200 test rows. A real 8 GB card i
 The page has no login. Keep `--host` at `127.0.0.1`, and use an SSH tunnel to reach it from
 another computer.
 
+## Run it with a second model
+
+[semantic_id_games.py](semantic_id_games.py) shows Eugene Yan's
+[Semantic ID Qwen3 8B](https://huggingface.co/eugeneyan/semantic-id-qwen3-8b-video-games), which
+recommends from 66,097 video game products. The model and its item table have an Apache-2.0
+license. It needs a GPU with 24 GB of memory. Download three things into a work folder, write the
+settings, and start vLLM-GR:
+
+```bash
+WORK=/path/to/work/video_games
+DATA=https://huggingface.co/datasets
+hf download eugeneyan/semantic-id-qwen3-8b-video-games --local-dir "$WORK/model"
+curl -L -o "$WORK/items.parquet" \
+  "$DATA/eugeneyan/video-games-semantic-ids-mapping/resolve/main/data/train-00000-of-00001.parquet"
+curl -L -o "$WORK/purchases.csv" \
+  "$DATA/McAuley-Lab/Amazon-Reviews-2023/resolve/main/benchmark/5core/timestamp_w_his/Video_Games.train.csv"
+python -m examples.online_serving.demo.semantic_id_games --work "$WORK"
+vllm serve --gr --grpc --host 127.0.0.1 --port 50051 --config "$WORK/server.yaml"
+```
+
+Then start the page:
+
+```bash
+python -m examples.online_serving.demo.server --model semantic_id_games --work "$WORK" \
+  --url grpc://127.0.0.1:50051
+```
+
+This model's codes have four tokens, and a Constraint Table holds three. The search stops after
+the third, so products that differ only in the fourth token are one answer. That concerns about
+one product in six. Open a recommendation to see the others behind it.
+
 ## Add your model
 
 1. Write a file with a class named `Model` that extends `Recommender` in
@@ -71,7 +103,8 @@ class Model(Recommender):
 
 That is all the page needs. `examples` adds real shoppers, `shelf` picks the products offered
 before a search, and `read` can be replaced when a beam holds more than the code.
-[minionerec.py](minionerec.py) is a complete example.
+[minionerec.py](minionerec.py) is a complete example, and
+[semantic_id_games.py](semantic_id_games.py) also writes the server settings.
 [toy.py](../../../tests/examples/online_serving/demo/toy.py), the made-up model of the tests,
 has codes of two tokens. To call something other than gRPC, replace `Backend` in
 [server.py](server.py). For drawings that fit your products, see
