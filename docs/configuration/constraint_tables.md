@@ -169,8 +169,9 @@ outputs = llm.beam_search(
 means none for any prompt. An int32 `[n, 3]` NumPy array skips the list
 conversion. For HTTP completions, add the field to
 `vllm_xargs` with the exact key `excluded_sids` and one list per prompt, also
-for a single prompt. Chat requests refuse the field, with or without Beam,
-and the gRPC API does not carry it.
+for a single prompt. Chat requests refuse the field, with or without Beam.
+Over gRPC, each input carries its list as
+[packed int32 bytes](../serving/grpc.md#exclude-sids-per-prompt).
 
 ```json
 {
@@ -215,8 +216,8 @@ entries) or a token outside the model vocabulary, named by prompt and entry
 (`excluded_sids[1][0] has token 9, outside the model vocabulary [0, 6)`); and a
 platform or setting without support, which includes a deployment that cannot
 enforce lists. A prompt left with no allowed SID fails the whole request with a
-400 that names the prompt. Offline
-`beam_search` raises the same messages. If `gr.enable_sid_exclusions` is on but
+400 that names the prompt. Offline `beam_search` raises the same messages, and
+gRPC returns them as `INVALID_ARGUMENT`. If `gr.enable_sid_exclusions` is on but
 the deployment refuses every list, for example because the vocabulary is too
 large, startup logs a warning that names the reason.
 

@@ -165,9 +165,10 @@ A prompt whose own list removes every step-2 candidate ends with no beam. The
 runner reads that from the result payload the host already receives, on the
 fixed-width and dynamic-width paths alike, and fails the request with
 `excluded_sids_emptied_prompt`, naming the first such prompt. The frontend
-answers it with a 400, and the engine keeps serving. A session that reaches
-its last stage without applying its list fails with `excluded_sids_not_applied`
-rather than return results that were never checked.
+answers it with a 400, or `INVALID_ARGUMENT` over gRPC, and the engine keeps
+serving. A session that reaches its last stage without applying its list fails
+with `excluded_sids_not_applied` rather than return results that were never
+checked.
 
 ## Reload and retention
 
