@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<!--
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Recommendation demo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root {
+  color-scheme: light dark;
+  --top: light-dark(#e4ece9, #1f2a29); --page: light-dark(#fff, #161a1a); --tile: light-dark(#f1f4f2, #263030);
+  --ink: light-dark(#1f2b2a, #e9efed); --soft: light-dark(#5b6966, #a3b1ae); --line: light-dark(#e3e9e6, #2d3838);
+  --accent: light-dark(#1c6b66, #8fd0c8); --wood: light-dark(#c9a77c, #8a6d4b); --edge: light-dark(#b08e64, #6e5539);
+}
+* { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.4 system-ui, sans-serif; overflow-wrap: anywhere; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; padding: 0; }
+button:disabled { cursor: default; opacity: .4; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 10px; }
+h1, h2, p, ol { margin: 0; padding: 0; }
+h1 { font-size: 25px; font-weight: 650; letter-spacing: -.015em; line-height: 1.25; }
+h2 { font-size: 20px; font-weight: 650; }
+ol { list-style: none; }
+.in { max-width: 868px; margin: auto; padding-inline: 24px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.apart { justify-content: space-between; }
+.soft { color: var(--soft); font-size: 15px; }
+.pill { min-height: 40px; padding: 6px 16px; border-radius: 20px; background: var(--page); color: var(--accent); font-size: 15px; font-weight: 600; }
+main .pill, footer .pill { background: var(--tile); }
+.pill[aria-pressed=true] { background: var(--accent); color: var(--page); }
+
+#top { background: var(--top); padding: 16px 0 20px; }
+#say { margin-top: 16px; align-items: end; }
+#shelf { position: relative; margin-top: 8px; }
+#shelf::before { content: ""; position: absolute; inset: 100px 0 auto; height: 12px; border-radius: 3px; background: linear-gradient(var(--wood) 60%, var(--edge) 60%); }
+#history { position: relative; display: flex; gap: 6px; padding: 8px 12px 4px; overflow-x: auto; }
+#history li { flex: none; width: 116px; text-align: center; font-size: 14px; line-height: 1.25; }
+#history li > button { width: 100%; transition: opacity .3s; }
+#history svg { display: block; width: 92px; height: 92px; margin: 0 auto 20px; transition: transform .3s; }
+#history li > button:enabled:hover svg { transform: translateY(-4px); }
+#history .name { min-height: 2.5em; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+#history .off svg { opacity: .28; transform: translateY(-8px); }
+#history .off .name { color: var(--soft); text-decoration: line-through; }
+#history .unsent { opacity: .45; }
+#history .move { display: flex; justify-content: center; }
+.move button { width: 36px; height: 40px; font-size: 18px; color: var(--accent); }
+#add { width: 60px !important; height: 60px; margin: 20px 8px 0; border: 2px dashed var(--accent); border-radius: 16px; color: var(--accent); font-size: 26px; }
+#adder { margin-top: 12px; padding: 14px; border-radius: 16px; background: var(--page); }
+#search { width: 100%; height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 22px; background: var(--page); font-size: 16px; }
+#picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 4px 12px; margin-top: 8px; }
+#picks button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; text-align: start; font-size: 15px; line-height: 1.25; }
+#picks svg { flex: none; width: 40px; }
+#picks .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+
+main { padding-block: 20px 8px; }
+label { display: flex; align-items: center; gap: 10px; min-height: 40px; color: var(--soft); font-size: 15px; cursor: pointer; }
+label input { appearance: none; flex: none; position: relative; width: 42px; height: 24px; margin: 0; border-radius: 12px; background: light-dark(#a9b5b1, #4a5757); cursor: pointer; transition: background .2s; }
+label input::after { content: ""; position: absolute; inset: 3px auto auto 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .2s; }
+label input:checked { background: var(--accent); }
+label input:checked::after { transform: translateX(18px); }
+#list { --size: 43px; margin-top: 6px; transition: opacity .2s; }
+#list.wait { opacity: .45; transition-delay: .25s; }
+#list li { --size: 31px; border-bottom: 1px solid var(--line); background: var(--page); font-size: 16px; }
+#list li:nth-child(-n + 3) { --size: 44px; font-size: 17px; }
+#list li:first-child { --size: 56px; font-size: 18px; }
+.place { display: grid; grid-template-columns: 34px auto 1fr auto; align-items: center; gap: 14px; width: 100%; padding: 6px 0; text-align: start; min-height: 44px; }
+.rank { text-align: end; font-weight: 650; color: var(--soft); font-variant-numeric: tabular-nums; }
+.pic { display: grid; place-items: center; width: var(--size); height: var(--size); border-radius: 12px; background: var(--tile); }
+.pic svg { width: 76%; }
+.tag { color: var(--accent); font-size: 14px; font-weight: 600; white-space: nowrap; }
+.junk .title { color: var(--soft); font-style: italic; }
+.junk .pic { background: none; border: 1.5px dashed var(--soft); opacity: .5; }
+.junk .tag, .seen .tag { color: var(--soft); font-weight: 400; }
+.seen .pic, .seen .title { opacity: .55; }
+.more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s; }
+.more > div { overflow: hidden; visibility: hidden; padding-left: 48px; font-size: 15px; transition: visibility .3s; }
+.open .more { grid-template-rows: 1fr; }
+.open .more > div { visibility: visible; }
+.more p, .more .row { margin-bottom: 10px; }
+.why { display: grid; grid-template-columns: 28px 1fr; gap: 10px; align-items: center; }
+#under { margin-top: 14px; }
+footer { padding-block: 8px 40px; }
+footer p { margin-top: 12px; }
+summary { min-height: 44px; padding: 10px 0; color: var(--soft); font-size: 15px; cursor: pointer; }
+pre { max-height: 420px; margin: 12px 0 0; padding: 14px; overflow: auto; border-radius: 12px; background: var(--tile); font-size: 13px; white-space: pre-wrap; }
+@media (max-width: 640px) {
+  .in { padding-inline: 16px; }
+  h1 { font-size: 22px; }
+  #history li { width: 92px; }
+  #history { padding-inline: 4px; }
+  .place { grid-template-columns: 22px auto 1fr auto; gap: 10px; line-height: 1.25; }
+  .more > div { padding-left: 32px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+<script src="icons.js"></script>
+</head>
+<body>
+<div id="top"><div class="in">
+  <header class="row apart"><span id="stores" class="row"></span><span id="badge" class="soft"></span></header>
+  <div id="say" class="row apart">
+    <div><h1>A shopper bought these</h1><p id="hint" class="soft"></p></div>
+    <div class="row"><button id="another" class="pill">Another shopper</button><button id="clear" class="pill" hidden>Clear</button><button id="edit" class="pill" aria-pressed="false">Edit</button></div>
+  </div>
+  <div id="shelf"><ol id="history"></ol></div>
+  <div id="adder" hidden><input id="search" type="search" aria-label="Search products" autocomplete="off"><p id="found" class="soft"></p><ol id="picks"></ol></div>
+</div></div>
+<main class="in">
+  <div class="row apart"><h2>What to show next</h2><label id="rule"><input id="table" type="checkbox" checked> Only products in the store</label></div>
+  <p id="message" class="soft" role="status"></p>
+  <ol id="list"></ol>
+  <div id="under">
+    <div class="row apart"><button id="next" class="pill">What did they really buy next?</button><label><input id="showSeen" type="checkbox"> Show what they already bought</label></div>
+    <div id="stock" class="row" hidden></div>
+  </div>
+</main>
+<footer class="in">
+  <details id="how">
+    <summary>For engineers: the exact request, answer and time</summary>
+    <div class="row"><button id="copy" class="pill">Copy</button><button id="download" class="pill">Download</button><span id="time" class="soft"></span></div>
+    <pre id="raw"></pre>
+  </details>
+  <p id="note" class="soft"></p>
+  <p class="soft">The number is a place in the list, not a probability. <span id="credit"></span></p>
+</footer>
+<script>
+{
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+let S;                 // the store: /api/store, or a recording of it with its saved answers
+let recorded = false;
+let bought = [];       // positions in S.items, oldest first
+let off = new Set();   // places in ``bought`` that are left out for now
+let example = null;    // the shopper that ``bought`` started from
+let shown = {};        // the answer on screen: {key, answer, error}
+let before = null;     // the places on screen before the last change
+let noStock = [];      // positions marked as out of stock: hidden on this page, the model is not told
+let busy = "";         // "asking", or "again" when something changed meanwhile
+
+const code = i => S.items[i].code;
+const sent = (list = bought, out = off) => list.filter((_, i) => !out.has(i)).slice(-S.max_history);
+const can = list => !recorded || !list.length || list.join(" ") in S.answers;
+const mode = () => $("table").checked ? "table" : "none";
+const key = () => mode() + " " + sent().join(" ");
+
+// "Canon PG-240XL Black Ink Cartridge, Compatible to..." becomes "Canon PG-240XL Black Ink Cartridge".
+// Products on screen that would get the same short name also show the first part that differs.
+const parts = title => title.replace(/\s?\((r|tm)\)/gi, "").split(/,\s|\s[-|\u2013]\s|\s?\(|\)|;\s|:\s/).map(s => s.trim()).filter(Boolean);
+const head = title => { const [first = title, more] = parts(title); return first.length < 10 && more ? `${first}, ${more}` : first; };
+function names(items) {
+  const titles = [...new Set(items.map(i => S.items[i].title))];
+  return i => {
+    const title = S.items[i].title, twins = titles.filter(t => head(t) === head(title));
+    const own = twins.length > 1 && parts(title).find(p => !twins.every(t => parts(t).includes(p)));
+    return own && own !== head(title) ? `${head(title)}, ${own}` : head(title);
+  };
+}
+const drawing = i => el("span", {className: "pic", innerHTML: i === undefined ? "" : picture(S.items[i].title)});
+
+async function fetchAnswer(list, mode) {
+  if (recorded) { const saved = S.answers[list.join(" ")]; return {request: saved.request, ...saved[mode]}; }
+  const start = performance.now();
+  const r = await fetch("api/recommend", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({history: list, mode}), signal: AbortSignal.timeout(120000)});
+  const answer = await r.json();
+  if (!r.ok) throw new Error(answer.error);
+  return {...answer, page_ms: Math.round((performance.now() - start) * 10) / 10};
+}
+
+// One question at a time. A change during a question asks again, for the newest state only, and
+// an answer for something that is no longer on screen is dropped.
+async function ask() {
+  if (busy) { busy = "again"; return; }
+  if (!sent().length) return;
+  busy = "asking";
+  const store = S, asked = key(), current = () => store === S && asked === key();
+  let result;
+  try { result = {answer: await fetchAnswer(sent(), mode())}; }
+  catch (e) { result = {error: e.name === "TimeoutError" ? "No answer after two minutes." : e instanceof TypeError ? "The demo server is not running." : e.message}; }
+  const again = busy === "again" && !current();
+  busy = "";
+  if (again) return ask();
+  if (current()) { shown = {key: asked, ...result}; draw(); }
+}
+
+function change(list, out = new Set(), from = example) {
+  if (!can(sent(list, out))) return;
+  if (shown.answer) before = visible(shown.answer);
+  [bought, off, example] = [list, out, list.length ? from : null];
+  draw();
+  ask();
+}
+const flip = i => { const out = new Set(off); if (!out.delete(i)) out.add(i); return out; };
+const remove = i => [bought.toSpliced(i, 1), new Set([...off].filter(j => j !== i).map(j => j - (j > i)))];
+const swap = (i, j) => [bought.with(i, bought[j]).with(j, bought[i]), new Set([...off].map(k => k === i ? j : k === j ? i : k))];
+
+function visible(answer) {  // the ten places on screen
+  const mine = new Set(bought.map(code)), none = new Set(noStock.map(code));
+  return answer.candidates.map(c => typeof c === "number" ? {id: "i" + c, item: c, seen: mine.has(code(c))} : {id: "t" + c, text: c})
+    .filter(c => (!c.seen || $("showSeen").checked) && !(c.item !== undefined && none.has(code(c.item)))).slice(0, 10);
+}
+
+function button(text, label, onclick, next) {
+  const b = el("button", {textContent: text, title: label, onclick});
+  b.setAttribute("aria-label", label);
+  if (next && !can(next)) { b.disabled = true; b.title = "No saved answer for this step"; }
+  return b;
+}
+
+function draw() {  // everything is drawn anew: give the focus back to the same button
+  const focus = document.activeElement?.dataset.id;
+  drawShelf(); drawPicks(); drawList(); drawRaw();
+  if (focus) document.querySelector(`[data-id="${CSS.escape(focus)}"]`)?.focus({preventScroll: true});
+}
+
+function drawShelf() {
+  const n = bought.length, editing = $("edit").ariaPressed === "true", name = names(bought), told = new Set(bought.map((_, i) => i).filter(i => !off.has(i)).slice(-S.max_history));
+  const scroll = $("history").scrollLeft;
+  $("history").replaceChildren(...bought.map((item, i) => {
+    const title = S.items[item].title, out = off.has(i), next = sent(bought, flip(i));
+    const b = button("", `${out ? "Put back" : "Leave out"}: ${title}`, () => change(bought, flip(i)), next);
+    b.innerHTML = picture(title);
+    b.append(el("span", {className: "name", textContent: name(item)}));
+    b.dataset.id = "shelf " + i;
+    const li = el("li", {className: out ? "off" : told.has(i) ? "" : "unsent"}, b);
+    if (editing) {
+      const move = (text, label, to) => { const m = button(text, `${label}: ${title}`, () => change(...to), to && sent(...to)); m.disabled ||= !to; m.dataset.id = label + i; return m; };
+      li.append(el("span", {className: "move"}, move("\u2190", "Move earlier", i && swap(i, i - 1)), move("\u00d7", "Remove", remove(i)), move("\u2192", "Move later", i < n - 1 && swap(i, i + 1))));
+    }
+    return li;
+  }), el("li", {style: "width:auto"}, Object.assign(button($("adder").hidden ? "+" : "\u00d7", $("adder").hidden ? "Add a product" : "Close the search", () => adder($("adder").hidden)), {id: "add"})));
+  $("add").dataset.id = "add";
+  $("history").scrollLeft = scroll;
+  $("clear").hidden = !editing || !n;
+  $("another").hidden = !S.examples.length;
+  $("hint").textContent = !n ? "Nothing yet. Add a product with +." : n - off.size > S.max_history ? `Only the last ${S.max_history} are sent to the model.` : `${example ? S.examples_note : ""} Tap one to see the list without it.`.trim();
+}
+
+function adder(open) {
+  $("adder").hidden = !open;
+  $("search").value = "";
+  draw();
+  if (open && !recorded) $("search").focus();
+}
+
+function drawPicks() {
+  if ($("adder").hidden) return;
+  const words = $("search").value.toLowerCase().split(/\s+/).filter(Boolean);
+  let hits = S.shelf;
+  if (words.length) hits = S.items.flatMap((item, i) => words.every(w => item.title.toLowerCase().includes(w)) ? [i] : []);
+  const eight = hits.slice(0, 8), name = names(eight);
+  $("found").hidden = !recorded && !words.length;
+  $("found").textContent = recorded ? "This is a recording. Grey products have no saved answer for this shelf. Press Clear to fill your own." : hits.length ? "" : "Nothing found.";
+  $("picks").replaceChildren(...eight.map(i => {
+    const b = button("", "Add: " + S.items[i].title, () => { change([...bought, i], off); $("history").scrollLeft = 1e6; }, sent([...bought, i]));
+    b.innerHTML = picture(S.items[i].title);
+    b.append(el("span", {className: "name", textContent: name(i)}));
+    b.dataset.id = "pick " + i;
+    return el("li", {}, b);
+  }));
+}
+
+function drawList() {
+  const list = $("list"), fresh = shown.key === key(), was = Object.fromEntries([...list.children].map(li => [li.dataset.key, li.getBoundingClientRect().top]));
+  const places = sent().length && shown.answer && !(fresh && shown.error) ? visible(shown.answer) : [];
+  list.dataset.shown = fresh && sent().length ? shown.key : "";
+  list.classList.toggle("wait", !fresh);
+  $("rule").hidden = !S.modes.includes("none");
+  $("next").hidden = !example;
+  $("next").textContent = "What did they really buy next?";
+  $("message").textContent = "";
+  if (!sent().length) $("message").textContent = "Put a product on the shelf to see a list.";
+  else if (fresh && shown.error) $("message").append(shown.error + " ", button("Try again", "Try again", () => { shown = {}; draw(); ask(); }));
+  else if (fresh) {
+    const junk = places.filter(c => c.text !== undefined).length, hidden = shown.answer.candidates.length - places.length;
+    if (junk) $("message").textContent = `Without that rule, ${junk === places.length ? "none of these are products" : junk === 1 ? `1 of these ${places.length} is not a product` : `${junk} of these ${places.length} are not products`}.`;
+    else if (places.length < 10) $("message").textContent = `Only ${places.length} left: the other ${hidden} answers are hidden.`;
+  }
+  $("message").hidden = !$("message").textContent;
+  if (!fresh && places.length) return;  // keep the old list, dimmed, until the answer is there
+  const name = names([...bought, ...places.filter(c => c.item !== undefined).map(c => c.item)]);
+  list.replaceChildren(...places.map((c, i) => place(c, i, name)));
+  if (!still.matches) for (const li of list.children) {
+    const top = was[li.dataset.key], rise = top === undefined ? 0 : top - li.getBoundingClientRect().top;
+    const from = top === undefined ? {opacity: 0, transform: "translateX(-24px)"} : {transform: `translateY(${rise}px)`};
+    if (top === undefined || rise) li.animate([from, {opacity: 1, transform: "none"}], {duration: 550, easing: "cubic-bezier(.3, .8, .3, 1)"});
+  }
+  $("stock").hidden = !noStock.length;
+  $("stock").replaceChildren(el("span", {className: "soft", textContent: "Out of stock:"}), ...noStock.map(i => {
+    const b = button(names([i])(i) + " \u00d7", "Back in stock: " + S.items[i].title, () => stock(noStock.filter(j => j !== i)));
+    b.className = "pill";
+    return b;
+  }));
+}
+
+function place(c, i, name) {
+  const real = c.item !== undefined, old = before ? before.findIndex(x => x.id === c.id) : i;
+  const tag = c.seen ? "already bought" : !real ? "not in the store" : old < 0 ? "new" : old > i ? `\u2191 ${old - i}` : old < i ? `\u2193 ${i - old}` : "";
+  const more = el("div"), li = el("li", {className: c.seen ? "seen" : real ? "" : "junk"});
+  const line = el("button", {className: "place", title: real ? S.items[c.item].title : c.text}, el("span", {className: "rank", textContent: i + 1}), drawing(c.item),
+    el("span", {className: "title", textContent: real ? name(c.item) : `\u201c${c.text.trim()}\u201d`}), el("span", {className: "tag", textContent: tag}));
+  line.ariaExpanded = "false";
+  line.dataset.id = "place " + c.id;
+  line.onclick = () => {
+    const open = li.classList.toggle("open");
+    line.ariaExpanded = String(open);
+    if (open && !more.childElementCount) explain(c, more);
+  };
+  li.dataset.key = c.id;
+  li.append(line, el("div", {className: "more"}, more));
+  return li;
+}
+
+// Ask again without each purchase in turn: where would this product be then?
+async function explain(c, box) {
+  const asked = key(), list = sent(), name = names(list), here = shown.answer.candidates;
+  if (c.item === undefined) return box.append(el("p", {textContent: "The model wrote this by itself. No product has this code, so a store cannot show it."}));
+  const item = S.items[c.item], twins = S.items.filter((x, j) => j !== c.item && x.code === item.code && x.title !== item.title).map(x => x.title);
+  if (item.title !== names([c.item])(c.item)) box.append(el("p", {className: "soft", textContent: item.title}));
+  if (twins.length) box.append(el("p", {className: "soft", textContent: "Same code for the model: " + twins.join("; ")}));
+  const buttons = el("div", {className: "row"});
+  if (!c.seen) {
+    const add = button("Add to the shelf", "Add to the shelf: " + item.title, () => change([...bought, c.item], off), sent([...bought, c.item]));
+    const none = button("Out of stock", "Mark as out of stock: " + item.title, () => stock([...noStock, c.item]));
+    add.className = none.className = "pill";
+    buttons.append(add, none);
+  }
+  box.append(buttons);
+  const hidden = new Set([...bought, ...noStock].map(code));  // the same products stay hidden in every list
+  const at = answers => answers.filter(x => typeof x !== "number" || x === c.item || !hidden.has(code(x))).indexOf(c.item) + 1;
+  for (const purchase of new Set(list)) {
+    const rest = list.toSpliced(list.indexOf(purchase), 1), says = el("strong", {textContent: "\u2026"});
+    const many = list.filter(x => x === purchase).length > 1;
+    if (!rest.length || !can(rest)) continue;
+    buttons.before(el("p", {className: "why"}, el("span", {innerHTML: picture(S.items[purchase].title)}), el("span", {}, `Without ${many ? "one " : ""}${name(purchase)}: `, says)));
+    try {
+      const now = at((await fetchAnswer(rest, mode())).candidates);
+      says.textContent = !now ? "not in the answers" : now === at(here) ? "no change" : `number ${now}`;
+    } catch { says.textContent = "no answer"; }
+    if (asked !== key()) return;
+  }
+}
+
+function stock(list) { before = null; noStock = list; draw(); }
+
+function detail() {
+  if (!shown.answer || shown.key !== key()) return null;
+  const {candidates, ...rest} = shown.answer;
+  return {only_products: $("table").checked, bought: sent().map(i => S.items[i]), ...(recorded && {recorded: S.recorded}), ...rest,
+    recommendations: candidates.map(c => typeof c === "number" ? S.items[c] : {text: c})};
+}
+const pretty = d => JSON.stringify(d, null, 1).replace(/\[\s+([-\d.,e\s]+?)\s+\]/g, (_, a) => "[" + a.replace(/\s+/g, " ") + "]");
+function drawRaw() {
+  const d = detail();
+  $("copy").disabled = $("download").disabled = !d;
+  $("time").textContent = !d ? "" : `The model server took ${d.ms} ms` + (recorded ? ` on ${S.recorded.gpu} when this was recorded.` : `. This page had the answer after ${d.page_ms} ms.`);
+  $("raw").textContent = d ? pretty(d) : "";
+}
+
+const save = window.saveFile || ((name, text) => {
+  const a = el("a", {href: URL.createObjectURL(new Blob([text], {type: "application/json"})), download: name});
+  a.click(); URL.revokeObjectURL(a.href);
+});
+
+function open(store) {
+  S = store; shown = {}; before = null; noStock = []; $("list").replaceChildren(); $("adder").hidden = true; $("table").checked = true;
+  $("note").textContent = S.note; $("credit").textContent = S.credit;
+  $("badge").textContent = `${S.name}, ` + (recorded ? `recorded ${S.recorded.date} on ${S.recorded.gpu}` : "live");
+  $("badge").title = recorded ? "Real answers, saved earlier. No model is running." : "";
+  $("search").hidden = recorded;
+  $("search").placeholder = `Search ${S.items.length.toLocaleString("en")} products`;
+  $("stores").replaceChildren(el("strong", {textContent: S.store}));
+  change(S.examples[0]?.history.slice() ?? [], new Set(), S.examples[0]);
+}
+
+async function start() {
+  const live = await fetch("api/store").catch(() => null);
+  if (live?.ok) return open(await live.json());
+  recorded = true;
+  const files = await (await fetch("recorded/index.json")).json();
+  const show = async f => {
+    f.data ||= await (await fetch("recorded/" + f.file)).json();
+    open(f.data);
+    if (files.length > 1) $("stores").replaceChildren(...files.map(g => { const b = el("button", {className: "pill", textContent: g.name, onclick: () => show(g)}); b.ariaPressed = String(f === g); return b; }));
+  };
+  await show(files[0]);
+}
+
+$("search").oninput = drawPicks;
+$("another").onclick = () => { const e = S.examples[(S.examples.indexOf(example) + 1) % S.examples.length]; before = null; shown = {}; $("list").replaceChildren(); change(e.history.slice(), new Set(), e); };
+$("clear").onclick = () => change([]);
+$("edit").onclick = () => { $("edit").ariaPressed = String($("edit").ariaPressed !== "true"); $("edit").textContent = $("edit").ariaPressed === "true" ? "Done" : "Edit"; drawShelf(); };
+$("table").onchange = () => { before = null; draw(); ask(); };
+$("showSeen").onchange = () => stock(noStock);
+$("next").onclick = () => {
+  const at = shown.answer && shown.key === key() ? visible(shown.answer).findIndex(c => c.item !== undefined && code(c.item) === code(example.next)) : -1;
+  $("next").textContent = `${names([...bought, example.next])(example.next)}: ${at < 0 ? "not in these ten" : `number ${at + 1} here`}`;
+};
+$("copy").onclick = () => navigator.clipboard.writeText(pretty(detail())).then(() => { $("copy").textContent = "Copied"; setTimeout(() => { $("copy").textContent = "Copy"; }, 1500); }, () => {});
+$("download").onclick = () => save("recommendation.json", pretty(detail()));
+start().catch(e => { $("badge").textContent = "No demo server and no recording found: " + e.message; });
+}
+</script>
+</body>
+</html>
