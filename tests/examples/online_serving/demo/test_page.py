@@ -166,6 +166,27 @@ def test_a_variant_of_a_purchase_is_told_apart(page: Any, url: str, demo: server
     page.goto(url)
     shown(page)
     assert "Ripe Plums, green" in page.locator("#list .place").first.inner_text()
+    colors = page.locator(".picture").evaluate_all(
+        "all => all.map(e => e.style.getPropertyValue('--color'))"
+    )
+    assert set(colors) == {"#cf5f55", "#6aa574", ""}  # red, green, and titles without a color
+
+
+def test_without_a_free_mode_the_page_does_not_mention_the_rule(
+    page: Any,
+    url: str,  # noqa: F811
+    demo: server.Demo,  # noqa: F811
+) -> None:
+    rule = page.get_by_text("Only products in the store")
+    page.goto(url)
+    shown(page)
+    page.locator("#about summary").click()
+    assert [rule.nth(i).is_visible() for i in range(rule.count())] == [True, True]
+    del demo.backends["none"]
+    page.goto(url)
+    shown(page)
+    page.locator("#about summary").click()
+    assert [rule.nth(i).is_visible() for i in range(rule.count())] == [False, False]
 
 
 def test_an_old_answer_never_replaces_a_newer_one(

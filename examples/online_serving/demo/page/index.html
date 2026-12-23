@@ -28,8 +28,8 @@ SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
               <dd>What the model recommends next, best first. It changes with the shelf.</dd>
               <dt><span class="mark">new</span> <span class="mark">&uarr; 2</span> <span class="mark">&darr; 1</span></dt>
               <dd>New in the list, or moved up or down, since your last change.</dd>
-              <dt>Only products in the store</dt>
-              <dd>
+              <dt class="rule">Only products in the store</dt>
+              <dd class="rule">
                 The model writes product codes, and vLLM-GR allows only codes that exist. Switch it
                 off to see what the model writes without that rule.
               </dd>
@@ -67,7 +67,9 @@ SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
     <main class="column">
       <div class="row apart">
         <h2>What the model would show next</h2>
-        <label id="rule"><input id="table" type="checkbox" checked> Only products in the store</label>
+        <label id="rule" class="rule">
+          <input id="table" type="checkbox" checked> Only products in the store
+        </label>
       </div>
       <p id="message" class="soft" role="status"></p>
       <ol id="list"></ol>

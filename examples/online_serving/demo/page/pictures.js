@@ -76,7 +76,7 @@ export function picture(title) {
   const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
   svg.setAttribute("class", "picture");
   svg.setAttribute("aria-hidden", "true");
-  svg.style.setProperty("--color", COLORS[colorOf(title)]);
+  svg.style.setProperty("--color", COLORS[colorOf(title)] ?? "");
   use.setAttribute("href", `pictures.svg#${name}`);
   svg.append(use);
   return svg;

@@ -282,7 +282,6 @@ function drawList() {
   const shown = answer.candidates && purchases().length ? rows() : [];
   list.dataset.shown = current ? answer.question : "";
   list.classList.toggle("wait", !current);
-  $("rule").hidden = !store.modes.includes("none");
   $("message").replaceChildren(...message(current, shown));
   if (!current && shown.length) return; // keep the old list, dimmed, until the answer is there
 
@@ -519,6 +518,8 @@ function open(newStore) {
   $("search").hidden = Boolean(store.recorded);
   $("search").placeholder = `Search ${store.items.length.toLocaleString("en")} products`;
   $("credit").textContent = store.credit;
+  for (const node of document.querySelectorAll(".rule"))
+    node.hidden = !store.modes.includes("none");
   if (store.recorded) {
     const { date, gpu } = store.recorded;
     $("badge").textContent =
