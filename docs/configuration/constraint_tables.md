@@ -151,18 +151,23 @@ outside the loaded artifact.
 
 To keep specific items out of a prompt's results, send its excluded SIDs with
 the request. Each SID is three global token IDs of the model's tokenizer, the
-same IDs the catalog stores, not codebook-local indices. With the OneRec
-tokenizer, `<s_a_N>`, `<s_b_N>` and `<s_c_N>` are token IDs 151669 + N,
-159861 + N and 168053 + N, so `<s_a_346><s_b_6566><s_c_5603>` is
-`(152015, 166427, 173656)`.
+same IDs the catalog stores, not codebook-local indices. `sid_token_ids` looks
+the IDs up in the tokenizer, so callers need no offsets:
 
 ```python
-outputs = llm.beam_search(
-    prompts,
-    params,
-    excluded_sids=[[(152015, 166427, 173656), (152015, 166427, 168070)], []],
-)
+from vllm_gr.sid_tokens import sid_token_ids
+
+# <s_a_346><s_b_6566><s_c_5603> and <s_a_346><s_b_6566><s_c_17>
+seen = sid_token_ids(tokenizer, [(346, 6566, 5603), (346, 6566, 17)])
+# [[152015, 166427, 173656], [152015, 166427, 168070]] with the OneRec tokenizer
+
+outputs = llm.beam_search(prompts, params, excluded_sids=[seen, []])
 ```
+
+It reads OneRec token names by default. For a tokenizer that names its SID
+tokens differently, pass one format per SID position, for example
+`("<a_{}>", "<b_{}>", "<c_{}>")`. An index that has no token raises an error.
+Over HTTP, send `seen.tolist()`.
 
 `excluded_sids` holds one entry per prompt, in prompt order; an empty entry or
 `None` (`null` over HTTP) means no exclusions for that prompt; a `null` field
