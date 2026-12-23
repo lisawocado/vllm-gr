@@ -19,6 +19,7 @@ from vllm.exceptions import (
 from vllm.sampling_params import RequestOutputKind
 
 from vllm_gr.config import GRConfig
+from vllm_gr.config.models import CONSTRAINT_TABLE_MAX_DECODE_STEPS
 from vllm_gr.entrypoints.beam_search.client import AsyncBeamSearchClient
 from vllm_gr.entrypoints.beam_search.input_processor import normalize_excluded_sids
 from vllm_gr.entrypoints.beam_search.request_params import apply_beam_request_defaults
@@ -77,18 +78,32 @@ class BeamVllmEngineServicer(VllmEngineServicer):
             tokens = np.asarray(tokenized.input_ids, dtype=np.int64)
         return tokens
 
+    async def GetServerInfo(self, request, context):
+        """Add the SID length of ``excluded_sids``, or 0, to the upstream server info."""
+        info = pb.GetServerInfoResponse.FromString(
+            (await super().GetServerInfo(request, context)).SerializeToString()
+        )
+        # Only the published limits count, so a server without GR still answers.
+        config = self.engine.vllm_config
+        additional = getattr(config, "additional_config", None)
+        if isinstance(additional, dict) and "vllm_gr_limits" in additional:
+            if beam_limits(config).supports_sid_exclusions:
+                info.excluded_sid_length = CONSTRAINT_TABLE_MAX_DECODE_STEPS
+        return info
+
     def decode_excluded_sids(self, message, index, config):
         """Read one prompt's SIDs, then check them the way HTTP and offline requests are."""
         raw = message.excluded_sids_i32_le
         if not raw:
             return None
-        if len(raw) % 12:
+        sid_length = CONSTRAINT_TABLE_MAX_DECODE_STEPS
+        if len(raw) % (4 * sid_length):
             raise ValueError(
                 f"excluded_sids_i32_le of prompt {index} has {len(raw)} bytes; "
-                "each SID needs 12 (three int32 tokens)"
+                f"each SID needs {4 * sid_length} ({sid_length} int32 tokens)"
             )
         return normalize_excluded_sids(
-            np.frombuffer(raw, dtype="<i4").reshape(-1, 3),
+            np.frombuffer(raw, dtype="<i4").reshape(-1, sid_length),
             prompt_index=index,
             supported=config is not None and beam_limits(config).supports_sid_exclusions,
             vocab_size=self.engine.model_config.get_vocab_size(),

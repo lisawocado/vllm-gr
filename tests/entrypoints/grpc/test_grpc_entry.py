@@ -760,6 +760,22 @@ def test_trie_selection_over_grpc(binary: bool, method: str, device: str) -> Non
 
 
 @pytest.mark.l2  # type: ignore[misc]
+@pytest.mark.parametrize("enabled", [False, True])  # type: ignore[misc]
+def test_server_info_gives_the_sid_length_when_lists_are_applied(enabled: bool) -> None:
+    async def run() -> None:
+        async with connection() as (stub, backend, _, _):
+            backend.vllm_config = _exclusion_config(enabled=enabled)
+            backend.vllm_config.kv_transfer_config = SimpleNamespace(
+                kv_connector="test", kv_role="kv_both"
+            )
+            info = await stub.GetServerInfo(pb.GetServerInfoRequest(), timeout=5)
+            assert info.excluded_sid_length == (3 if enabled else 0)
+            assert (info.kv_connector, info.kv_role) == ("test", "kv_both")
+
+    asyncio.run(run())
+
+
+@pytest.mark.l2  # type: ignore[misc]
 @pytest.mark.parametrize("method", ["Generate", "GenerateBatch"])  # type: ignore[misc]
 def test_excluded_sids_reach_the_session_per_input(method: str) -> None:
     async def run() -> None:
@@ -1362,6 +1378,7 @@ def test_inherited_metadata_rpcs_work_with_extended_protocol() -> None:
                 info = await stub.GetServerInfo(pb.GetServerInfoRequest(), timeout=5)
                 assert info.kv_connector == (config.kv_connector if config else "")
                 assert info.kv_role == (config.kv_role if config else "")
+                assert info.excluded_sid_length == 0
             assert not submitted
 
     asyncio.run(run())

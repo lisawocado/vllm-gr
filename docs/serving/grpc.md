@@ -60,8 +60,9 @@ defines field types and optional metadata.
 ## Exclude SIDs per prompt
 
 To keep SIDs out of one input's results, set `excluded_sids_i32_le` on its
-`GenerateRequest`: three int32 token IDs per SID, as contiguous little-endian
-bytes with no count or shape prefix. The SIDs need no order and can repeat.
+`GenerateRequest`: one int32 token ID per token of the model's SIDs (three
+today), as contiguous little-endian bytes with no count or shape prefix. The
+SIDs need no order and can repeat.
 
 ```python
 import numpy as np
@@ -77,7 +78,11 @@ A refused list returns `INVALID_ARGUMENT` with the same message, and so does a
 list that leaves its input without any SID. Either one fails the whole batch.
 
 A server built before this field existed ignores it and can return the listed
-SIDs. Upgrade every server before clients send lists.
+SIDs. Upgrade every server before clients send lists. During a rolling upgrade,
+call `GetServerInfo` on each server and read `excluded_sid_length`, the number of
+tokens per SID that it expects. Send lists only to a server that returns your
+SID length. Older servers, and servers whose configuration cannot apply lists,
+return 0.
 
 ## Binary Beam results
 
