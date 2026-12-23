@@ -1481,6 +1481,10 @@ def get_stage_runner(
                 widths={m.beam_params.beam_width, *(view.dynamic_beam_widths or ())},
                 max_rows=workspace.topk_valid_counts.numel(),
             )
+            if current is not None and current.absent_sids is not None:
+                current.absent_sids.check(
+                    (item.trie_id, item.excluded_sids) for item in m.session_init.items
+                )
     elif for_startup_capture:
         # Capture has no user request. Seed the same persistent selector buffers
         # with Trie 0; real sessions replace their contents before execution.

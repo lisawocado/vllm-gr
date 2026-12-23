@@ -186,7 +186,7 @@ Rules:
   exactly three integer token IDs, each below the model vocabulary size.
 - A prompt may send at most 4,096 entries; duplicates count toward the limit.
 - Excluded SIDs are never returned. A SID that is not in the prompt's catalog
-  has no effect.
+  is ignored, and the server logs a warning.
 - Exclusion applies to the SID, not to an item. If several items map to one
   SID, excluding it removes all of them.
 - Steps 0 and 1 ignore the list, so a prompt returns min(requested count,
@@ -198,8 +198,11 @@ Rules:
 CUDA supports `excluded_sids` with `constraint_mode: table` once the operator
 sets `gr.enable_sid_exclusions: true`; the default is `false`. There, each
 token ID must be below the model vocabulary size, and the vocabulary may have
-at most 2,097,151 tokens. A SID that the loaded catalog does not hold never
-matches a candidate, so listing it has no effect. With the setting off, in
+at most 2,097,151 tokens. A SID that the loaded catalog does not hold is
+ignored. The worker logs a warning with the counts and one example, at most once
+a minute, because a user's history often holds items that have left the catalog.
+For this check, each loaded catalog version keeps 8 bytes of host memory per
+SID. With the setting off, in
 unconstrained mode and on other platforms, a request with a non-empty list is
 refused. Requests without the field are unaffected.
 

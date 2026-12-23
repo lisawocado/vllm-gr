@@ -141,8 +141,8 @@ enforce lists. Each layer checks what it can know:
   any platform that takes lists needs: three-token SIDs and every token below
   the vocabulary size, again on the engine side, where the caller's prompt
   index is not known. CUDA then checks what its kernels need: table mode and
-  a vocabulary of at most `2**21 - 1` tokens. A SID that no catalog holds is
-  legal and has no effect.
+  a vocabulary of at most `2**21 - 1` tokens. A SID that the
+  catalog does not hold is legal and ignored.
 - The CUDA Beam runner builds the session's
   [exclusion table](../../../vllm_gr/v1/worker/cuda/sid_exclusions.py) from
   its own copy of the lists, on the stream its kernels use, before it claims
@@ -152,7 +152,12 @@ enforce lists. Each layer checks what it can know:
   After the selector it drops banned picks and restores the kept picks'
   full-window log probabilities. Both launches run eagerly after any graph
   replay and never synchronize with the host.
-- The selection backends and constraint metadata never see the lists. A
+- At session start, the runner looks the lists up in the catalog's
+  [sorted SID keys](../../../vllm_gr/constraints/sid_lookup.py) and warns about
+  SIDs it does not hold. The keys are a host copy, built where admission takes
+  lists, at load and for each reload candidate. After a warning, the worker
+  skips the lookup for a minute. The lookup never changes a result.
+- Selection and constraint metadata never see the lists. A
   session without them builds no table and launches no exclusion kernel. Where
   admission takes lists, workspace setup compiles every exclusion kernel
   variant once per worker, so no session or catalog reload compiles one.
@@ -183,6 +188,7 @@ The worker implementation is [VersionedConstraintTable](../../../vllm_gr/constra
 | [Artifact tests](../../../tests/constraints/test_artifact.py) | Safetensors round trips and multi-Trie metadata. |
 | [Ascend candidate tests](../../../tests/ascend/test_candidates.py) | Per-row Trie selection, grouped dispatch and legal-set scores. |
 | [CUDA admission tests](../../../tests/platforms/test_admission_platform_policy.py) | The `excluded_sids` opt-in and each CUDA admission check. |
+| [SID lookup tests](../../../tests/constraints/test_sid_lookup.py) | Listed SIDs that the catalog lacks, and the warning about them. |
 | [CUDA Beam runner tests](../../../tests/kernels/test_beam_stage_runner_gpu.py) | `excluded_sids` at SID step 2: graphs, dynamic and wide widths, sliced windows, mixed batches, emptied prompts and warm-up. |
 
 ## Source map
@@ -195,4 +201,5 @@ The worker implementation is [VersionedConstraintTable](../../../vllm_gr/constra
 | [Ascend candidates](../../../vllm_gr/platforms/npu/candidates.py) | Per-Trie views, rebasing, stage vocabulary and row routing. |
 | [SID exclusions](../../../vllm_gr/ops/cuda/sid_exclusions.py) | `excluded_sids` table, step-2 mask and rescore. |
 | [Step-2 exclusions](../../../vllm_gr/v1/worker/cuda/sid_exclusions.py) | One Beam session's exclusion table, row maps and mask buffers. |
+| [SID lookup](../../../vllm_gr/constraints/sid_lookup.py) | The warning about listed SIDs that the catalog lacks. |
 | [CPU backend](../../../vllm_gr/constraints/cpu_backend.py) | Host-table selection and the shared scoring contract. |
