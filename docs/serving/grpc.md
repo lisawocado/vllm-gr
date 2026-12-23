@@ -2,9 +2,7 @@
 
 The experimental GR gRPC service accepts token IDs and returns ranked Beam
 candidates grouped by input. To send text, use
-[`POST /v1/completions`](completions.md). The gRPC API does not carry
-[`excluded_sids`](../configuration/constraint_tables.md#excluding-sids-per-prompt);
-send them over HTTP completions or offline `beam_search`.
+[`POST /v1/completions`](completions.md).
 
 <a id="usage-and-tests"></a>
 
@@ -32,7 +30,7 @@ for catalog verification. The wire formats are defined below.
 | RPC | Use |
 | --- | --- |
 | `Generate` | Submit one tokenized request. |
-| `GenerateBatch` | Submit multiple inputs with shared Beam and output options. Each input can select its own `trie_id`. |
+| `GenerateBatch` | Submit multiple inputs with shared Beam and output options. Each input can select its own `trie_id` and send its own `excluded_sids_i32_le`. |
 | `Abort` | Cancel an in-flight request. Aborting a member cancels its entire Beam batch. |
 | `HealthCheck`, `GetModelInfo`, `GetServerInfo` | Inspect the running service. |
 
@@ -58,6 +56,28 @@ can select different Tries. A single-Trie or unconstrained deployment accepts
 only ID 0. See [constraint tables](../configuration/constraint_tables.md).
 The [service schema](../../vllm_gr/entrypoints/grpc/proto/vllm_engine.proto)
 defines field types and optional metadata.
+
+## Exclude SIDs per prompt
+
+To keep SIDs out of one input's results, set `excluded_sids_i32_le` on its
+`GenerateRequest`: three int32 token IDs per SID, as contiguous little-endian
+bytes with no count or shape prefix. The SIDs need no order and can repeat.
+
+```python
+import numpy as np
+
+sids = [(152015, 166427, 173656), (152015, 166427, 168070)]
+request.excluded_sids_i32_le = np.asarray(sids, dtype="<i4").tobytes()
+```
+
+An absent or empty field means no exclusions for that input. The server needs
+CUDA, a constraint table and `gr.enable_sid_exclusions: true`, and applies the
+[same rules as HTTP and offline requests](../configuration/constraint_tables.md#excluding-sids-per-prompt).
+A refused list returns `INVALID_ARGUMENT` with the same message, and so does a
+list that leaves its input without any SID. Either one fails the whole batch.
+
+A server built before this field existed ignores it and can return the listed
+SIDs. Upgrade every server before clients send lists.
 
 ## Binary Beam results
 

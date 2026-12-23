@@ -13,6 +13,8 @@ package vllm.grpc.engine;
 // - TokenizedInput.input_ids_i64_le = 3: optional binary int64 prompt.
 // - GenerateRequest.beam_search = 8: GR beam parameters.
 // - GenerateRequest.trie_id = 9: optional per-input Trie selector.
+// - GenerateRequest.excluded_sids_i32_le = 100: optional per-input SIDs to keep
+//   out of the results.
 // - GenerateComplete.cumulative_logprob = 12, parent_beam_indices = 13.
 // - VllmEngine.GenerateBatch and BeamSearchOptions, BatchGenerateRequest,
 //   BatchGenerateItem, BeamBatchOutput, BatchGenerateResponse messages.
@@ -178,6 +180,12 @@ message GenerateRequest {
   // Each GenerateBatch member can select a different Trie. Multi-Trie execution
   // currently requires CUDA; IDs are validated against the loaded resources.
   optional uint32 trie_id = 9;
+  // SIDs this input must not return, as contiguous little-endian int32 values:
+  // three token IDs per SID, with no header or count. The SIDs may repeat and need
+  // no sorting. Byte length must be divisible by 12; absent or empty means no
+  // exclusions. Each GenerateBatch member can carry its own list. The number stays
+  // clear of 8 to 14, which later smg schemas use for other fields.
+  optional bytes excluded_sids_i32_le = 100;
   string request_id = 1;
 
   // Prompt input
