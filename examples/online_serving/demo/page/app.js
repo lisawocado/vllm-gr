@@ -118,11 +118,11 @@ const rows = (stock = outOfStock) => visibleRows(answer.candidates, stock).slice
 
 // ---------------------------------------------------------------- Product names
 
-/** A title in its parts, which commas, dashes, brackets and "for" or "with" separate. */
+/** A title in its parts, which commas, dashes, brackets and a later "for" or "with" separate. */
 const parts = (text) =>
   text
     .replace(/\s?\((r|tm)\)/gi, "")
-    .split(/,\s|\s[-|\u2013]\s|\s?\(|\)|;\s|:\s|\s(?:for|with)\s/i)
+    .split(/,\s|\s[-|\u2013]\s|\s?\(|\)|\s\[|\]$|;\s|(?<=.{10})\s(?:for|with)\s/i)
     .map((part) => part.trim())
     .filter(Boolean);
 
