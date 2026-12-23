@@ -14,7 +14,7 @@ import numpy as np
 from vllm_gr.user_kv import UserKVRef
 from vllm_gr.v1.beam.batch_contracts import BeamBatchRequest, BeamBatchResult
 
-# One prompt's SIDs: a list or tuple of three-token rows, or an integer ``[n, 3]`` array.
+# One prompt's SIDs: a list or tuple of rows, or an integer ``[n, SID length]`` array.
 SidList: TypeAlias = list[Sequence[int]] | tuple[Sequence[int], ...] | np.ndarray
 # A list or tuple with one entry per prompt; ``None`` or an empty list means no exclusions.
 ExcludedSids: TypeAlias = list[SidList | None] | tuple[SidList | None, ...]
