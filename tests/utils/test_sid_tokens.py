@@ -50,7 +50,17 @@ def test_an_index_without_a_token_is_refused(unk: str | None, index: int) -> Non
 
 
 @pytest.mark.parametrize(  # type: ignore[misc]
-    "sids", [[(1, 2)], [1, 2, 3], [[]], [(1.0, 2.0, 3.0)], [(True, True, True)], [(1, 2, 3), (1,)]]
+    "sids",
+    [
+        [(1, 2)],
+        [1, 2, 3],
+        [[]],
+        [(1.0, 2.0, 3.0)],
+        [(True, True, True)],
+        [(7, False, 9)],  # NumPy alone would read this as (7, 0, 9)
+        [(7, np.False_, 9)],
+        [(1, 2, 3), (1,)],
+    ],
 )
 def test_other_shapes_and_types_are_refused(sids: Any) -> None:
     with pytest.raises(ValueError, match=r"^sids must be .* shape \[n, 3\]"):

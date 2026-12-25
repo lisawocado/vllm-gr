@@ -33,6 +33,11 @@ def sid_token_ids(
         raise ValueError(f"{wanted}; the rows differ in length") from error
     if codes.ndim != 2 or codes.shape[1] != length or codes.dtype.kind not in "iu":
         raise ValueError(f"{wanted}, got {codes.dtype} {list(codes.shape)}")
+    # NumPy turns a bool listed next to integers into 0 or 1.
+    if isinstance(sids, (list, tuple)) and any(
+        isinstance(index, (bool, np.bool_)) for sid in sids for index in sid
+    ):
+        raise ValueError(f"{wanted}, got a bool")
     result = np.empty(codes.shape, dtype=np.int32)
     for position, token_format in enumerate(token_formats):
         values, inverse = np.unique(codes[:, position], return_inverse=True)
