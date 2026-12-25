@@ -78,8 +78,8 @@ class AbsentSidLog:
         if example is None:
             return
         logger.warning(
-            "excluded_sids: ignored %d of the %d SIDs one batch listed, because the loaded "
-            "catalog (trie_id=%d) does not hold them, for example %s",
+            "excluded_sids: ignored %d of the %d SIDs one batch listed, because their catalogs "
+            "do not hold them; for example, trie_id=%d does not hold %s",
             missing,
             listed,
             *example,
