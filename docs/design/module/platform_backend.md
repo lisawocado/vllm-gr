@@ -40,6 +40,10 @@ make its corresponding built-in GR integration unavailable. A selected GR
 platform remains cached; changing the variable does not switch an initialized
 process to another platform.
 
+On Ascend, set `VLLM_PLUGINS=vllm_gr,vllm_gr_ascend`. The GR wheel ships
+both entry points. The [Ascend platform plugin](../../../vllm_gr/platforms/npu/__init__.py)
+requires explicit selection even when a device is visible.
+
 | Allowed external matches | Built-in matches | Result |
 | --- | --- | --- |
 | One | Any | Select the external implementation. |
@@ -80,13 +84,14 @@ platform class before loading the GR MLU platform.
 | `get_gr_scheduler_cls(native_scheduler_cls)` | Optionally select a [GR composition](../feature/async_scheduling.md#scheduler-selection) for a vendor scheduler. Standard async platforms need no override. |
 | `check_environment()` | Validate the supported runtime before engine creation. |
 | `prepare_gr_engine()` | Install necessary process compatibility hooks, such as Ascend spawn protection. |
-| `prepare_gr_engine_child()` | Prepare vendor startup in the spawned EngineCore before its native entrypoint is captured. The default does nothing. |
+| `prepare_gr_engine_child()` | Prepare vendor hooks and return the exact vendor callable that GR can replace. Default to `None` for native vLLM. |
+| `prepare_gr_core_config(config)` | Apply any required vendor initialization before GR constructs the local single-rank Core. |
 | `check_and_update_gr_config(config)` | Validate and finalize GR device settings after native configuration. |
 | `get_attn_backend_cls(...)` | Native platform seam: answer the Beam backend path for this engine's GR CUSTOM attention, defer to the vendor platform otherwise. |
 | `get_beam_limits(config)` / `validate_gr_request(config, request)` | Advertise portable admission limits and enforce the platform's authoritative request policy. |
 | `requested_decode_mode(gr)` | Return the explicit mode to verify during worker readiness, or `None` for automatic selection. |
 | `supports_online_trie_reload` | Allow replacement only for the platform's canonical constraint backend. |
-| `collect_attention_by_kind(runner)` | Report initialized backend names by KV kind. MLU, MUSA and the external Ascend provider read a single spec per attention group. Native Ascend and CUDA use per-layer specs. |
+| `collect_attention_by_kind(runner)` | Report initialized backend names by KV kind. MLU and MUSA read a single spec per attention group. Native Ascend and CUDA use per-layer specs. |
 | `create_constraint_backend(...)` | Construct a worker-owned canonical operator when `constraint_table.backend=platform`. |
 
 The canonical loader resolves `auto` through the active GR platform. CUDA
@@ -143,16 +148,13 @@ and the portable admission checks used by frontends and EngineCore.
 [platforms/npu/gr_platform.py](../../../vllm_gr/platforms/npu/gr_platform.py)
 validates Ascend requests and supplies the local KV geometry.
 
-Both workers use the native 0.36.0rc0 `_make_model_runner()` factory after device
-initialization. CUDA constructs `CudaGRModelRunnerV2` for GR. vLLM 0.34.0
-removed Model Runner V1, so the Worker does not select a runner. The retired
-`VLLM_USE_V2_MODEL_RUNNER` variable fails native environment validation with
-any value other than `1`, and `1` only logs a warning that it is redundant.
+CUDA and Ascend construct their runners through `_make_model_runner()` after
+device initialization. CUDA constructs `CudaGRModelRunnerV2` for GR.
 [AscendWorker](../../../vllm_gr/platforms/npu/worker.py) initializes the NPU
 and constructs [AscendModelRunner](../../../vllm_gr/platforms/npu/model_runner.py).
 It owns the native KV budget and asks the runner to capture the serving graphs.
-The separate external `platforms/ascend` provider checks its legacy vLLM 0.34.0
-and vllm-ascend 0.34.0rc1 pair. It cannot use the native 0.36.0rc0 KV API.
+See [ModelRunner selection](../../configuration/README.md#modelrunner-selection)
+for startup settings.
 
 Before loading weights, [model features](../../../vllm_gr/models/__init__.py)
 select precision defaults and compatible operators. After loading, use
@@ -168,10 +170,26 @@ through the vendor ModelRunner V2 factory. The built-in Beam path in this
 integration is eager BF16, with one request, a single Trie, three generated
 tokens, and width four. Leave `gr.result_width` unset: this configuration
 returns up to four sequences and does not support a separate result width.
-Set `gr.worker_decision: true`, `gr.prefill_graph_enabled: false`, and
-`gr.head_slice: 0`. Leave `gr.npu_decode_execution` unset; Cascade and xllm
-are Ascend options, not MLU Beam execution modes. The MLU build uses the prepared
+Set `enforce_eager=True`, `gr.worker_decision: true`, and `gr.head_slice: 0`.
+Disable both graphs with `gr.beam_graph_enabled: false` and
+`gr.prefill_graph_enabled: false`. The MLU build uses the prepared
 [vendor runtime](../../getting_started/installation.md#mlu-runtime).
+
+In an MLU child, `prepare_gr_engine_child()` imports `vllm_mlu.mlu_hijack`
+and installs the [GR key filter](../../../vllm_gr/platforms/mlu/config_patch.py)
+on `MluConfig.from_vllm_config` before routing the process entry. Ordinary
+engines still call the vendor entry. A single-rank GR engine constructs
+`GREngineCoreProc` directly. MLU inherits the no-op `prepare_gr_core_config`
+because the integration needs the filter whenever the vendor parses the
+configuration. Calling the parser eagerly would run it an extra time and
+can change the attention configuration.
+
+This relies on the pinned vendor entry having no additional single-rank
+initialization before Core construction. The host tests cover import order
+and routing only. Verify that assumption against the installed
+`vllm-mlu` wrapper and smoke-test both an ordinary and a GR child on MLU.
+If the wrapper performs required initialization, reproduce that step in
+`MLUGRPlatform.prepare_gr_core_config` before bypassing it.
 
 [MLUGRAsyncScheduler](../../../vllm_gr/v1/core/sched/mlu_scheduler.py) composes
 the GR scheduler mixin with the vendor's asynchronous scheduler. GR selects

@@ -22,6 +22,7 @@ from vllm_gr.config import (
     resolve_candidate_width,
 )
 from vllm_gr.config.execution import validate_gr_execution_config
+from vllm_gr.config.models import CONSTRAINT_TABLE_MAX_DECODE_STEPS
 from vllm_gr.entrypoints.beam_search.boundary_tokens import boundary_token_id
 from vllm_gr.entrypoints.beam_search.exceptions import BeamSearchRequestError
 from vllm_gr.entrypoints.beam_search.protocol import (
@@ -237,22 +238,24 @@ def _validate_request(request: BeamBatchRequest, vllm_config: Any) -> None:
 _BOOLS = frozenset((bool, np.bool_))
 
 
-def _bad_sid(value: Any, label: str) -> str:
+def _bad_sid(value: Any, label: str, sid_length: int) -> str:
     """Name the first malformed SID (or token) in a list that failed to convert."""
     if not isinstance(value, (list, tuple)):
-        return f"{label} must be a list of three-token SIDs or an int32 [n, 3] array"
+        return (
+            f"{label} must be a list of {sid_length}-token SIDs or an int32 [n, {sid_length}] array"
+        )
     for position, sid in enumerate(value):
         where = f"{label}[{position}]"
         if not isinstance(sid, (list, tuple)):
             if isinstance(sid, (int, np.integer)):  # one flat SID where a list of them belongs
                 return (
-                    f"{where} must be a list of 3 tokens; excluded_sids holds one list of SIDs "
-                    "per prompt, so wrap this prompt's SIDs in a list"
+                    f"{where} must be a list of {sid_length} tokens; excluded_sids holds one list "
+                    "of SIDs per prompt, so wrap this prompt's SIDs in a list"
                 )
-            return f"{where} must be a list of 3 tokens"
-        if len(sid) != 3:
+            return f"{where} must be a list of {sid_length} tokens"
+        if len(sid) != sid_length:
             tokens = "1 token" if len(sid) == 1 else f"{len(sid)} tokens"
-            return f"{where} has {tokens}; each SID needs 3"
+            return f"{where} has {tokens}; each SID needs {sid_length}"
         for token in sid:
             if type(token) in _BOOLS or not isinstance(token, (int, np.integer)):
                 return f"{where} has a {type(token).__name__} token; tokens must be integers"
@@ -260,7 +263,7 @@ def _bad_sid(value: Any, label: str) -> str:
                 return f"{where} has a token outside [0, {SID_TOKEN_LIMIT})"
     # Mixed signed and uint64 tokens promote to float64.
     return (
-        f"{label} could not be converted to an int32 [n, 3] array; "
+        f"{label} could not be converted to an int32 [n, {sid_length}] array; "
         "use Python ints or one integer dtype"
     )
 
@@ -277,9 +280,17 @@ def _check_sid_vocab(rows: np.ndarray, label: str, vocab_size: int) -> None:
 
 
 def normalize_excluded_sids(
-    value: Any, *, prompt_index: int, supported: bool = True, vocab_size: int | None = None
+    value: Any,
+    *,
+    prompt_index: int,
+    supported: bool = True,
+    sid_length: int = CONSTRAINT_TABLE_MAX_DECODE_STEPS,
+    vocab_size: int | None = None,
 ) -> np.ndarray | None:
     """Return one prompt's SIDs as canonical rows (see ``canonical_sids``), or None.
+
+    ``sid_length`` is the number of tokens in one of the model's SIDs. It defaults to the
+    constraint table depth, which is 3 for every table format today.
 
     The platform capability and the entry count as sent are checked before any conversion.
     A ``vocab_size`` also refuses tokens at or above it, naming the entry as sent.
@@ -288,15 +299,15 @@ def normalize_excluded_sids(
     if value is None or (isinstance(value, (list, tuple)) and not value):
         return None
     if isinstance(value, np.ndarray):
-        if value.shape == (0, 3):
+        if value.shape == (0, sid_length):
             return None
-        if value.ndim != 2 or value.shape[1] != 3 or value.dtype.kind not in "iu":
+        if value.ndim != 2 or value.shape[1] != sid_length or value.dtype.kind not in "iu":
             raise BeamSearchRequestError(
-                f"{label} must be an integer array of shape [n, 3], "
+                f"{label} must be an integer array of shape [n, {sid_length}], "
                 f"got {value.dtype} {list(value.shape)}"
             )
     elif not isinstance(value, (list, tuple)):
-        raise BeamSearchRequestError(_bad_sid(value, label))
+        raise BeamSearchRequestError(_bad_sid(value, label, sid_length))
     if not supported:
         raise BeamSearchRequestError(SID_EXCLUSIONS_UNAVAILABLE)
     if len(value) > MAX_EXCLUDED_SIDS_PER_PROMPT:
@@ -316,22 +327,22 @@ def normalize_excluded_sids(
             return value.copy()
     # Row shapes first, so a malformed list never builds a large array.
     if not isinstance(value, np.ndarray) and any(
-        isinstance(sid, (list, tuple)) and len(sid) != 3 for sid in value
+        isinstance(sid, (list, tuple)) and len(sid) != sid_length for sid in value
     ):
-        raise BeamSearchRequestError(_bad_sid(value, label))
+        raise BeamSearchRequestError(_bad_sid(value, label, sid_length))
     try:
         rows = np.asarray(value)
     except ValueError:
         rows = None  # ragged lists; _bad_sid names the entry
-    if rows is None or rows.ndim != 2 or rows.shape[1] != 3 or rows.dtype.kind not in "iu":
-        raise BeamSearchRequestError(_bad_sid(value, label))
+    if rows is None or rows.ndim != 2 or rows.shape[1] != sid_length or rows.dtype.kind not in "iu":
+        raise BeamSearchRequestError(_bad_sid(value, label, sid_length))
     # A bool converts to 0 or 1, so a list needs a type scan only when such a token is present.
     if (
         not isinstance(value, np.ndarray)
         and (rows <= 1).any()
         and _BOOLS.intersection(map(type, chain.from_iterable(value)))
     ):
-        raise BeamSearchRequestError(_bad_sid(value, label))
+        raise BeamSearchRequestError(_bad_sid(value, label, sid_length))
     try:
         canonical = canonical_sids(rows)
     except ValueError:
