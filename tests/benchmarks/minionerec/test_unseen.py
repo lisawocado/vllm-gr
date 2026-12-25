@@ -55,12 +55,14 @@ def test_a_target_below_seen_sids_moves_up_when_they_are_removed() -> None:
 
 def test_rows_whose_target_was_already_seen_are_counted_but_not_scored() -> None:
     rows = [EvalRow([TARGET], TARGET), EvalRow(SEEN[:1], TARGET)]
-    hit, miss = [TARGET, *OTHER[:19]], OTHER[:20]
+    # Ten each: the row that is not scored has nine left, and that must not cost K=10.
+    hit, miss = [TARGET, *OTHER[:9]], OTHER[:10]
     got = report(rows, [record(0, hit), record(1, miss)], [record(0, hit), record(1, hit)])
     assert (got["rows"], got["unseen_target_rows"]) == (2, 1)
     assert got["candidate"]["as_returned"]["HR@10"] == 0.0
     assert got["reference"]["as_returned"]["HR@10"] == 1.0
-    assert got["candidate"]["seen"]["top1"] == 1 / 2  # the shares cover every row
+    seen = got["candidate"]["seen"]  # the shares cover every row
+    assert (seen["top1"], seen["fewest_left"]) == (1 / 2, 9)
 
 
 def test_only_repeat_targets_leave_nothing_to_score() -> None:

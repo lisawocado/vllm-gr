@@ -252,7 +252,7 @@ python -m benchmarks.minionerec.unseen \
 
 `unseen.py` reads each row's history from MiniOneRec's test CSV and writes `unseen.json` and
 `unseen.md`. They hold how often each side recommends a seen SID, then the metrics as returned
-and with the seen SIDs removed, at every K that the shortest list left can fill.
+and with the seen SIDs removed, at every K that the shortest list left in a scored row fills.
 
 - Rows whose target is itself in the history are left out of these metrics: once seen SIDs
   are removed, neither side can hit them.

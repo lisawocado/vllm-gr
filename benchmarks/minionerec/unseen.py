@@ -70,11 +70,11 @@ def unseen_report(
         for side in returned
     ]
     shares = [seen_shares(side, histories) for side in returned]
-    # Cut every list to the shortest one left, so that each K compares full lists.
-    longest = min(share["fewest_left"] for share in shares)
     scored = [i for i, row in enumerate(rows) if row.target not in row.history]
     if not scored:
         raise ValueError("every target is already in its history: no row to score")
+    # Cut every scored list to the shortest one left, so that each K compares full lists.
+    longest = min(len(side[i]) for side in removed for i in scored)
 
     def score(lists: list[list[list[str]]]) -> dict[str, Any]:
         sides = (
