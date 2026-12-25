@@ -25,9 +25,10 @@ from vllm.v1.engine import (
 )
 
 from tests.helpers.beam_requests import make_batch_request, make_multi_batch_request
-from tests.helpers.gr_config import publish_test_limits
+from tests.helpers.gr_config import publish_test_limits, worker_config
+from vllm_gr.config import GRConfig
 from vllm_gr.config.models import UserKVConfig
-from vllm_gr.platforms.ascend.user_kv import AscendUserKVGraphPolicy
+from vllm_gr.platforms.npu.user_kv import AscendUserKVGraphPolicy
 from vllm_gr.user_kv import USER_KV_EXTRA_ARG, UserKVRef, history_token_digest
 from vllm_gr.v1.beam.batch_contracts import (
     BEAM_BATCH_PROTOCOL_VERSION,
@@ -81,7 +82,7 @@ from vllm_gr.v1.engine.beam_session_client import (
     abort_gr_session_sync,
     wait_gr_session_sync,
 )
-from vllm_gr.v1.engine.core import _handle_submit_gr_session
+from vllm_gr.v1.engine.core import GREngineCore
 from vllm_gr.v1.engine.core_client import (
     submit_gr_session_async as submit_gr_session_to_core_async,
 )
@@ -837,6 +838,7 @@ def test_backend_configuration_error_uses_request_error_channel() -> None:
     request = make_batch_request()
     errors: list[object] = []
     engine = SimpleNamespace(
+        scheduler=SimpleNamespace(gr_trie_count=1),
         vllm_config=SimpleNamespace(
             additional_config={
                 "vllm_gr": {"gr": {"beam_width": [128] * 3, "candidate_width": [128] * 3}}
@@ -848,7 +850,7 @@ def test_backend_configuration_error_uses_request_error_channel() -> None:
         _handle_request_preproc_error=lambda native_request: errors.append(native_request),
     )
 
-    _handle_submit_gr_session(engine, request)
+    GREngineCore.submit_gr_session(engine, request)
 
     assert errors == [request.items[0].request]
 
@@ -868,6 +870,7 @@ def test_gr_submission_disables_native_stop_ownership() -> None:
         return (Request.from_engine_core_request(owned, block_hasher=None),)
 
     engine = SimpleNamespace(
+        scheduler=SimpleNamespace(gr_trie_count=1, gr_batch_admission=lambda *_: nullcontext()),
         vllm_config=SimpleNamespace(
             additional_config={
                 "vllm_gr": {"gr": {"beam_width": [128] * 3, "candidate_width": [128] * 3}}
@@ -881,7 +884,7 @@ def test_gr_submission_disables_native_stop_ownership() -> None:
     )
     publish_test_limits(engine.vllm_config, "cuda")
 
-    _handle_submit_gr_session(engine, request)
+    GREngineCore.submit_gr_session(engine, request)
 
     assert len(added) == 1
     assert added[0].sampling_params.ignore_eos
@@ -1077,11 +1080,32 @@ def test_sync_wait_uses_the_native_external_output_id() -> None:
     assert calls == 1
 
 
+@pytest.mark.l1
+def test_mp_submit_without_beam_never_sends_or_starts_tasks() -> None:
+    client = SimpleNamespace(
+        vllm_config=SimpleNamespace(
+            additional_config={},
+            parallel_config=SimpleNamespace(data_parallel_size=1, data_parallel_backend="ray"),
+        ),
+        _send_input=Mock(),
+        _ensure_stats_update_task=Mock(),
+        _ensure_output_queue_task=Mock(),
+    )
+    with pytest.raises(GRAdmissionError, match="gr.beam_width"):
+        sync_mp_submit_gr_session(client, make_batch_request())
+    with pytest.raises(GRAdmissionError, match="gr.beam_width"):
+        asyncio.run(submit_gr_session_to_core_async(client, make_batch_request()))
+    client._send_input.assert_not_called()
+    client._ensure_stats_update_task.assert_not_called()
+    client._ensure_output_queue_task.assert_not_called()
+
+
 def test_sync_mp_submit_defaults_the_missing_client_index() -> None:
     register_engine_core_request_types()
     request = make_batch_request()
     sent = []
     client = SimpleNamespace(
+        vllm_config=worker_config(GRConfig(beam_max_width=4)),
         is_dp=False,
         _send_input=lambda request_type, payload: sent.append((request_type, payload)),
     )
@@ -1151,6 +1175,7 @@ def test_async_dp_submit_starts_stats_task_before_first_request() -> None:
         return b"engine-0"
 
     client = SimpleNamespace(
+        vllm_config=worker_config(GRConfig(beam_max_width=4)),
         client_index=2,
         current_wave=7,
         engines_running=False,
