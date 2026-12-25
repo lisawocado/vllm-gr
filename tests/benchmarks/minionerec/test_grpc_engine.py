@@ -21,6 +21,7 @@ pytest.importorskip("smg_grpc_servicer", reason="install vllm-gr[grpc]")
 from benchmarks.minionerec import run
 from tests.benchmarks.minionerec.test_run import install_fakes, make_work
 from tests.helpers.gr_config import publish_test_limits
+from vllm_gr.entrypoints.grpc.generated import vllm_engine_pb2 as pb
 from vllm_gr.entrypoints.grpc.generated import vllm_engine_pb2_grpc as rpc
 from vllm_gr.entrypoints.grpc.serving import BeamVllmEngineServicer
 from vllm_gr.v1.beam.batch_contracts import (
@@ -124,6 +125,21 @@ def test_grpc_run_writes_the_local_run_records_and_scores(
             ignore_stop_tokens=True, constraint_resource_id="default", length_penalty=0.0,
             candidate_width=50)  # fmt: skip
         assert request.output_options.num_return_sequences == 50
+
+
+@pytest.mark.parametrize("flags", [[], [True] * 49, [True] * 49 + [False]])  # type: ignore[misc]
+def test_every_beam_needs_its_own_score_flag(flags: list[bool]) -> None:
+    from benchmarks.minionerec.grpc_engine import GRPCEngine
+
+    beams = pb.BeamBatchOutput(
+        output_ids=range(150), output_offsets=range(0, 151, 3),
+        cumulative_logprobs=[0.0] * 50, has_cumulative_logprob=flags,
+    )  # fmt: skip
+    reply = pb.BatchGenerateResponse(items=[pb.BatchGenerateItem(beams=beams)])
+    with GRPCEngine("unused") as engine:
+        engine.stub = SimpleNamespace(GenerateBatch=lambda request, timeout: reply)
+        with pytest.raises(RuntimeError, match="each with a score"):
+            engine.beam_search([{"prompt_token_ids": [1]}], run.beam_params(), "full")
 
 
 def test_grpc_run_stops_on_a_refused_request_or_missing_beams(

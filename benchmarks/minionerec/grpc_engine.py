@@ -54,7 +54,7 @@ class GRPCEngine:
         for prompt, item in zip(prompts, response.items, strict=True):
             ids = list(item.beams.output_ids)
             scores = item.beams.cumulative_logprobs
-            if len(scores) != width or not all(item.beams.has_cumulative_logprob):
+            if len(scores) != width or list(item.beams.has_cumulative_logprob) != [True] * width:
                 raise RuntimeError(f"{len(scores)} beams, expected {width}, each with a score")
             bounds = pairwise(item.beams.output_offsets)
             sequences = [
