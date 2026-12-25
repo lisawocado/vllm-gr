@@ -199,7 +199,7 @@ class GRLLM(LLM):
         With opt-in Ascend user-history residency, each entry in
         user_kv_refs belongs to the prompt at that index.
 
-        excluded_sids carries, per prompt, the three-token SIDs that must not be
+        excluded_sids carries, per prompt, the SIDs (as token IDs) that must not be
         returned for it; a missing or empty entry means no exclusions.
         """
         from vllm_gr.config.execution import require_beam_config

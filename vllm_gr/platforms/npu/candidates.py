@@ -15,6 +15,7 @@ import torch.nn.functional as F
 from numpy.typing import NDArray
 
 from vllm_gr.config import ConstraintBackendKind
+from vllm_gr.constraints import npu_routing
 from vllm_gr.constraints.backend import (
     BackendState,
     Capabilities,
@@ -57,11 +58,12 @@ def select_unconstrained_candidates(
     rows, vocab_size = logits.shape
     if type(top_k) is not int or top_k < 1:
         raise ValueError("top_k must be positive")
+    if temperatures.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+        raise TypeError("temperatures must use float16, bfloat16, or float32")
     if (
         temperatures.device != logits.device
         or temperatures.ndim != 1
         or temperatures.numel() not in (1, rows)
-        or temperatures.dtype not in (torch.float16, torch.bfloat16, torch.float32)
     ):
         raise ValueError("temperatures must be one or one per row on logits.device")
 
@@ -215,11 +217,6 @@ class StageProjection:
                 None if bias is None else bias.index_select(0, ids).to(dtype=self.dtype)
                 for ids in stage_vocab.stage_token_ids
             )
-        self.device_memory_bytes = sum(
-            tensor.numel() * tensor.element_size()
-            for tensor in (*self.weights, *self.biases)
-            if tensor is not None
-        )
 
     @classmethod
     def from_model(cls, model: torch.nn.Module, stage_vocab: StageVocabulary) -> StageProjection:
@@ -607,7 +604,9 @@ class AscendConstraintBackend:
             info,
             expected_logits_vocab_size=stage_vocab.vocab_size if stage_vocab is not None else None,
         )
-        return self._select_rows(logits, unrooted, trie_ids)
+        if stage_vocab is None:
+            return self._select_rows(logits, unrooted, trie_ids)
+        return npu_routing.select_compact_rows(logits, unrooted, trie_ids, self._select_rows)
 
     def _select_checked(
         self, logits: torch.Tensor, metadata: ConstraintMetadata

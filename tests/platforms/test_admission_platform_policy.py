@@ -14,7 +14,6 @@ import numpy as np
 import pytest
 
 import vllm_gr.platforms.musa as musa
-from tests.helpers.ascend_platform import AscendGRPlatform
 from tests.helpers.cuda_platform import CudaGRPlatform
 from tests.helpers.rocm_platform import RocmGRPlatform
 from vllm_gr import platforms
@@ -122,7 +121,7 @@ def test_sid_exclusions_capability_is_a_bool_in_the_limits_snapshot() -> None:
 
 
 def test_no_platform_supports_sid_exclusions_yet(monkeypatch: pytest.MonkeyPatch) -> None:
-    from vllm_gr.platforms.npu.gr_platform import AscendGRPlatform as NpuGRPlatform
+    from vllm_gr.platforms.npu.gr_platform import AscendGRPlatform
 
     native = ModuleType("vllm_musa.platform")
     native.MUSAPlatform = type("MUSAPlatform", (), {})  # type: ignore[attr-defined]
@@ -138,7 +137,6 @@ def test_no_platform_supports_sid_exclusions_yet(monkeypatch: pytest.MonkeyPatch
         CudaGRPlatform,
         RocmGRPlatform,
         AscendGRPlatform,
-        NpuGRPlatform,
         musa_platform.MUSAPlatform,
     )
     assert [cls.supports_sid_exclusions for cls in classes] == [False] * len(classes)

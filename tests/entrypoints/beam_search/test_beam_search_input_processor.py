@@ -1459,6 +1459,21 @@ def test_normalize_excluded_sids_rejects_with_position(value: Any, message: str)
 
 
 @pytest.mark.l1  # type: ignore[misc]
+def test_normalize_excluded_sids_takes_the_models_sid_length() -> None:
+    rows = [[7, 1, 2, 3], [4, 5, 6, 0], [7, 1, 2, 3]]
+    for value in (rows, np.array(rows), np.array([rows[1], rows[0]], dtype=np.int32)):
+        result = normalize_excluded_sids(value, prompt_index=0, sid_length=4)
+        assert result is not None and result.tolist() == [rows[1], rows[0]]
+    assert normalize_excluded_sids(np.empty((0, 4), int), prompt_index=0, sid_length=4) is None
+    for value, message in (
+        ([[1, 2, 3]], r"excluded_sids\[0\]\[0\] has 3 tokens; each SID needs 4"),
+        (np.zeros((2, 3), dtype=np.int32), r"excluded_sids\[0\] .*shape \[n, 4\], got int32"),
+    ):
+        with pytest.raises(BeamSearchRequestError, match=message):
+            normalize_excluded_sids(value, prompt_index=0, sid_length=4)
+
+
+@pytest.mark.l1  # type: ignore[misc]
 def test_normalize_excluded_sids_caps_entries_as_sent() -> None:
     half = np.arange(2048 * 3, dtype=np.int32).reshape(-1, 3)
     assert normalize_excluded_sids(np.tile(half, (2, 1)), prompt_index=0).shape == (2048, 3)
