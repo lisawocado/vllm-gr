@@ -70,25 +70,34 @@ def unseen_report(
         for side in returned
     ]
     shares = [seen_shares(side, histories) for side in returned]
-    # Cut every list to the shortest one left, so that each K compares full lists.
-    longest = min(share["fewest_left"] for share in shares)
     scored = [i for i, row in enumerate(rows) if row.target not in row.history]
     if not scored:
         raise ValueError("every target is already in its history: no row to score")
+    # Cut every scored list to the shortest one left, so that each K compares full lists.
+    longest = min(len(side[i]) for side in removed for i in scored)
+
+    user_ids = [row.user_id for row in test_rows]
 
     def score(lists: list[list[list[str]]]) -> dict[str, Any]:
-        sides = (
-            [{"output": rows[i].target, "predict": side[i][:longest]} for i in scored]
-            for side in lists
-        )
-        # compare.py's own report has the counts of SIDs outside the catalog.
-        return compare(*sides, catalog=set(), category=category)
+        # compare() indexes both the reference and the pinned user list by original row ID.
+        # Keep those positions even when the candidate is a subset or a target was seen.
+        candidates = []
+        references = reference.copy()
+        for i in scored:
+            r = numbers[i]
+            candidates.append(
+                {"row": r, "output": rows[i].target, "predict": lists[0][i][:longest]}
+            )
+            references[r] = {**reference[r], "predict": lists[1][i][:longest]}
+        return compare(candidates, references, catalog=set(), user_ids=user_ids, category=category)
 
     before, after = score(returned), score(removed)
     report = {
         "category": category,
         "rows": len(rows),
         "unseen_target_rows": len(scored),
+        "paired_users": after["paired_users"],
+        "bootstrap_unit": after["bootstrap_unit"],
         "ks": after["ks"],
         "diff": after["diff"],
     }

@@ -129,7 +129,8 @@ of Office rows and 37.3% of Industrial rows, against 25.2% and 14.6% for
 `evaluate.py`. The recipe's
 [unseen-items report](../../benchmarks/minionerec/README.md#unseen-items) removes
 such items from both lists after the run and scores the rows whose target is new to
-the user:
+the user. The intervals below come from the original row bootstrap. The current
+report resamples users, keeping each user's scored rows together.
 
 | Split | Rows | Metric | vLLM-GR | `evaluate.py` | Difference |
 | --- | --- | --- | --- | --- | --- |

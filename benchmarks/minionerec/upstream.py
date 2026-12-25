@@ -101,13 +101,14 @@ def read_info(path: Path) -> list[InfoRow]:
 class EvalRow(NamedTuple):
     history: list[str]
     target: str
+    user_id: str
 
 
 def read_test_rows(path: Path) -> list[EvalRow]:
     """Read the test CSV: ``history_item_sid`` is a Python list literal, ``item_sid`` the target."""
     with path.open(encoding="utf-8", newline="") as f:
         return [
-            EvalRow(ast.literal_eval(row["history_item_sid"]), row["item_sid"])
+            EvalRow(ast.literal_eval(row["history_item_sid"]), row["item_sid"], row["user_id"])
             for row in csv.DictReader(f)
         ]
 

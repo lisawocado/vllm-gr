@@ -104,8 +104,8 @@ def test_read_test_rows_matches_the_pandas_parse(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert read_test_rows(path) == [
-        upstream.EvalRow(["<a_1><b_2><c_3>", "<a_4><b_5><c_6>"], "<a_9><b_9><c_9>"),
-        upstream.EvalRow(["<a_1><b_2><c_3>"], "<a_4><b_5><c_6>"),
+        upstream.EvalRow(["<a_1><b_2><c_3>", "<a_4><b_5><c_6>"], "<a_9><b_9><c_9>", "u1"),
+        upstream.EvalRow(["<a_1><b_2><c_3>"], "<a_4><b_5><c_6>", "u2"),
     ]
 
 
