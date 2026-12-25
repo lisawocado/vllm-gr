@@ -11,7 +11,6 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from tests.helpers.ascend_platform import AscendGRPlatform
 from tests.helpers.cuda_platform import CudaGRPlatform
 from tests.helpers.gr_config import table_constraint, worker_config
 from tests.helpers.rocm_platform import RocmGRPlatform
@@ -23,6 +22,7 @@ from vllm_gr.v1.beam.admission import (
     BeamLimits,
     GRDeviceRequestError,
     beam_limits,
+    engine_request_validator,
     request_has_exclusions,
     validate_gr_device_config,
 )
@@ -126,9 +126,9 @@ def _model(vocab: int) -> SimpleNamespace:
 
 
 def test_sid_exclusions_are_a_cuda_opt_in() -> None:
-    from vllm_gr.platforms.npu.gr_platform import AscendGRPlatform as NpuGRPlatform
+    from vllm_gr.platforms.npu.gr_platform import AscendGRPlatform
 
-    classes = (GRPlatform, CudaGRPlatform, RocmGRPlatform, AscendGRPlatform, NpuGRPlatform)
+    classes = (GRPlatform, CudaGRPlatform, RocmGRPlatform, AscendGRPlatform)
     assert [cls for cls in classes if cls.supports_sid_exclusions] == [CudaGRPlatform]
     for enabled in (False, True):
         gr = GRConfig(constraint=table_constraint(), enable_sid_exclusions=enabled)
@@ -149,10 +149,11 @@ def _cuda_config(gr: GRConfig, vocab: int) -> Any:
     return config
 
 
-def _admit(config: Any, request: Any) -> None:
-    """EngineCore's admission, with CUDA as the selected platform."""
+def _admit(config: Any, request: Any, *, bound: bool) -> None:
+    """Admission with CUDA as the selected platform; EngineCore binds its check at startup."""
     with patch.object(platforms, "get_current_gr_platform", return_value=CudaGRPlatform()):
-        validate_gr_device_config(config, request)
+        validator = engine_request_validator(config) if bound else None
+        validate_gr_device_config(config, request, platform_validator=validator)
 
 
 def _steps(max_tokens: int, capacity: int) -> str:
@@ -163,6 +164,7 @@ def _steps(max_tokens: int, capacity: int) -> str:
     )
 
 
+@pytest.mark.parametrize("bound", [False, True])  # type: ignore[misc]
 @pytest.mark.parametrize(  # type: ignore[misc]
     ("settings", "vocab", "max_tokens", "sids", "error"),
     [
@@ -193,7 +195,12 @@ def _steps(max_tokens: int, capacity: int) -> str:
     ],
 )
 def test_cuda_admits_excluded_sids_only_where_the_runner_enforces_them(
-    settings: dict[str, Any], vocab: int, max_tokens: int, sids: Any, error: str | None
+    settings: dict[str, Any],
+    vocab: int,
+    max_tokens: int,
+    sids: Any,
+    error: str | None,
+    bound: bool,
 ) -> None:
     config = _cuda_config(GRConfig(**({"constraint": table_constraint()} | settings)), vocab)
     listed = None if sids is None else np.array(sids, dtype=np.int32)
@@ -203,12 +210,13 @@ def test_cuda_admits_excluded_sids_only_where_the_runner_enforces_them(
         first = SimpleNamespace(excluded_sids=np.array([[1, 4, 3]], np.int32))
         request.items = (first, request.items[1])
     if error is None:
-        _admit(config, request)
+        _admit(config, request, bound=bound)
     else:
         with pytest.raises(GRDeviceRequestError, match=error):
-            _admit(config, request)
+            _admit(config, request, bound=bound)
 
 
+@pytest.mark.parametrize("bound", [False, True])  # type: ignore[misc]
 @pytest.mark.parametrize(  # type: ignore[misc]
     ("settings", "vocab", "deployment_reason"),
     [
@@ -217,12 +225,12 @@ def test_cuda_admits_excluded_sids_only_where_the_runner_enforces_them(
     ],
 )
 def test_a_deployment_that_refuses_every_list_says_so_first(
-    settings: dict[str, Any], vocab: int, deployment_reason: str
+    settings: dict[str, Any], vocab: int, deployment_reason: str, bound: bool
 ) -> None:
     config = _cuda_config(GRConfig(**({"constraint": table_constraint()} | settings)), vocab)
     request = _request(np.array([[1, 4, 3]], dtype=np.int32), max_tokens=4)
     with pytest.raises(GRDeviceRequestError) as error:
-        _admit(config, request)
+        _admit(config, request, bound=bound)
     assert deployment_reason in str(error.value)
 
 
