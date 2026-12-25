@@ -52,12 +52,12 @@ def test_a_worker_warns_once_a_minute_across_catalog_versions(
     log, reloaded = _log(), _log()
     log.check([(0, _sids((1, 2, 0), (3, 5, 4))), (1, None)])
     warning.assert_not_called()
-    log.check([(0, _sids((1, 2, 0))), (1, _sids((1, 2, 0), (1, 2, 5)))])
+    log.check([(0, _sids((1, 2, 0), (1, 2, 5))), (1, _sids((1, 2, 0)))])
     warning.assert_called_once()
     message, *args = warning.call_args.args
     assert message % tuple(args) == (
-        "excluded_sids: ignored 1 of the 3 SIDs one batch listed, because the loaded "
-        "catalog (trie_id=1) does not hold them, for example (1, 2, 0)"
+        "excluded_sids: ignored 2 of the 3 SIDs one batch listed, because their catalogs "
+        "do not hold them; for example, trie_id=0 does not hold (1, 2, 5)"
     )
     with monkeypatch.context() as muted:
         muted.setattr(AbsentSidLog, "absent", Mock(side_effect=AssertionError("looked up")))
@@ -65,8 +65,8 @@ def test_a_worker_warns_once_a_minute_across_catalog_versions(
         reloaded.check([(0, _sids((0, 0, 0)))])
     warning.assert_called_once()
     now[0] += 1.0
-    reloaded.check([(0, _sids((1, 2, 1), (4, 4, 4)))])
-    assert warning.call_args.args[1:] == (1, 2, 0, (4, 4, 4))
+    reloaded.check([(0, _sids((1, 2, 1))), (1, _sids((4, 4, 4)))])
+    assert warning.call_args.args[1:] == (1, 2, 1, (4, 4, 4))
 
 
 def test_a_table_whose_keys_overflow_is_not_checked(monkeypatch: pytest.MonkeyPatch) -> None:
