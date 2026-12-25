@@ -203,6 +203,18 @@ def test_load_test_counts_results_that_change_under_load(
     assert cell["changed_results"] == 2
 
 
+@pytest.mark.parametrize(  # type: ignore[misc]
+    ("requests", "concurrency"), [("0", ["1"]), ("2", ["2", "8"]), ("2", ["0", "2"])]
+)
+def test_load_test_refuses_callers_that_would_have_no_request(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], requests: str, concurrency: list[str]
+) -> None:
+    argv = ["--work", str(make_work(tmp_path, 16)), "--out-dir", str(tmp_path), "--url", "grpc://x"]
+    with pytest.raises(SystemExit):
+        grpc_load.main([*argv, "--requests", requests, "--concurrency", *concurrency])
+    assert f"--concurrency must be from 1 to --requests ({requests})" in capsys.readouterr().err
+
+
 def test_load_test_needs_new_rows_for_every_request(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -73,6 +73,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     needed = max(args.batch_sizes) * args.requests
     if needed > len(rows):
         p.error(f"--requests {args.requests} needs {needed} rows, the split has {len(rows)}")
+    if min(args.concurrency) < 1 or max(args.concurrency) > args.requests:
+        p.error(f"--concurrency must be from 1 to --requests ({args.requests})")
     prompts = [{"prompt_token_ids": row["prompt_ids"]} for row in rows]
     report: dict[str, Any] = {
         "url": args.url,
