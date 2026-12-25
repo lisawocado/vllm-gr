@@ -185,6 +185,9 @@ def test_worker_rejects_malformed_backend_class_name(name: Any) -> None:
     "change,message",
     [
         ({"ready": False}, "not ready"),
+        ({"trie_count": True}, "Trie count"),
+        ({"trie_count": 0}, "Trie count"),
+        ({"trie_count": None}, "Trie count"),
         ({"platform": "different.Platform"}, "different platform"),
         ({"versions": {}}, "different runtime or plugin versions"),
         ({"worker_classes": ["different.Worker"]}, "configured Worker"),
@@ -219,9 +222,8 @@ def test_every_rank_must_report_same_initialized_implementation() -> None:
         )
 
 
-def test_auto_decode_rejects_different_resolved_modes_across_ranks() -> None:
+def test_readiness_rejects_different_resolved_modes_across_ranks() -> None:
     value = config()
-    assert GRConfig.from_vllm_config(value).npu_decode_execution is None
     first, second = worker(value), worker(value)
     second.model_runner._gr_attention_layers[0].impl.decode_mode = "xllm"
     reports = [readiness.worker_backend_readiness(rank) for rank in (first, second)]
@@ -265,19 +267,12 @@ def test_readiness_orders_missing_and_empty_decode_modes() -> None:
 def test_explicit_decode_and_per_kind_attention_are_honored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from dataclasses import replace
-
     from vllm.v1.attention.backends.registry import AttentionBackendEnum
 
     from vllm_gr.platforms import current_gr_platform
-    from vllm_gr.platforms.attention import requested_ascend_decode_mode
 
     value = config()
-    gr = GRConfig.from_vllm_config(value)
-    monkeypatch.setattr(current_gr_platform, "requested_decode_mode", requested_ascend_decode_mode)
-    assert requested_ascend_decode_mode(gr) is None
-    assert requested_ascend_decode_mode(replace(gr, npu_decode_execution="cascade")) == "cascade"
-    replace(gr, npu_decode_execution="xllm").write_to_vllm_config(value)
+    monkeypatch.setattr(current_gr_platform, "requested_decode_mode", lambda gr: "xllm")
     value.attention_config.backend_per_kind = {"full_attention": AttentionBackendEnum.CUSTOM}
     report = readiness.worker_backend_readiness(worker(value))
     with pytest.raises(RuntimeError, match="requested decode mode"):
@@ -302,7 +297,7 @@ def test_uninitialized_or_modified_worker_cannot_report_ready() -> None:
         readiness.worker_backend_readiness(instance)
 
 
-def test_failed_engine_gate_shuts_down_executor() -> None:
+def test_failed_readiness_leaves_cleanup_to_core() -> None:
     value = config()
     executor = SimpleNamespace(collective_rpc=Mock(return_value=[]), shutdown=Mock())
     engine = SimpleNamespace(
@@ -310,7 +305,7 @@ def test_failed_engine_gate_shuts_down_executor() -> None:
     )
     with pytest.raises(RuntimeError, match="worker reports"):
         readiness.verify_engine_backend_readiness(engine)
-    executor.shutdown.assert_called_once_with()
+    executor.shutdown.assert_not_called()
     assert not hasattr(engine, "_gr_validate_platform_request")
 
 
@@ -352,7 +347,7 @@ def test_live_batch_queue_gate_precedes_worker_rpc(
             readiness.verify_engine_backend_readiness(engine)
         executor.collective_rpc.assert_not_called()
         validate_workers.assert_not_called()
-        executor.shutdown.assert_called_once_with()
+        executor.shutdown.assert_not_called()
 
 
 def test_plain_engine_does_not_validate_batch_queue_or_workers() -> None:
@@ -412,17 +407,15 @@ def test_remote_limits_do_not_invoke_another_platform_on_same_device(
     monkeypatch: pytest.MonkeyPatch,
     platform_class: str | None,
 ) -> None:
-    from dataclasses import asdict
-
     import vllm_gr.platforms
-    from tests.helpers.ascend_platform import AscendGRPlatform
+    from tests.helpers.gr_config import publish_test_limits
+    from vllm_gr.platforms.npu.gr_platform import AscendGRPlatform
     from vllm_gr.v1.beam import admission as beam_requests
 
     native = config()
     native.scheduler_config = SimpleNamespace(max_num_batched_tokens=128)
-    limits = asdict(AscendGRPlatform().get_beam_limits(native))
-    limits["platform_class"] = platform_class
-    native.additional_config["vllm_gr_limits"] = limits
+    publish_test_limits(native, "npu")
+    native.additional_config["vllm_gr_limits"]["platform_class"] = platform_class
     builtin = AscendGRPlatform()
     builtin.validate_gr_request = Mock(side_effect=AssertionError("foreign policy was applied"))
     monkeypatch.setattr(vllm_gr.platforms, "get_current_gr_platform", lambda **kw: builtin)
@@ -442,26 +435,6 @@ def test_native_executor_rpc_reports_the_loaded_worker_class() -> None:
     reports = executor.collective_rpc(readiness.worker_backend_readiness)
     assert reports[0]["worker_classes"] == ["types.SimpleNamespace", "builtins.object"]
     readiness.validate_worker_readiness(value, reports, expected_workers=1)
-
-
-def test_readiness_preserves_rpc_failure_during_cleanup() -> None:
-    failure = RuntimeError("readiness RPC failed")
-    executor = SimpleNamespace(
-        collective_rpc=Mock(side_effect=failure), shutdown=Mock(side_effect=RuntimeError("cleanup"))
-    )
-    engine = SimpleNamespace(
-        vllm_config=config(),
-        model_executor=executor,
-        scheduler=SimpleNamespace(),
-        batch_queue=deque(maxlen=2),
-        batch_queue_size=2,
-    )
-    with pytest.raises(RuntimeError) as caught:
-        readiness.verify_engine_backend_readiness(engine)
-    assert caught.value is failure
-    executor.shutdown.assert_called_once_with()
-    assert not hasattr(engine, "_gr_trie_count")
-    assert not hasattr(engine.scheduler, "_gr_trie_count")
 
 
 def test_readiness_sorts_and_deduplicates_backends_per_kind() -> None:
@@ -505,3 +478,20 @@ def test_legacy_worker_reports_single_spec_without_rc0(monkeypatch: pytest.Monke
     report = readiness.worker_backend_readiness(instance)
     assert report["attention_by_kind"] == {"full_attention": ["CUSTOM"]}
     kind.assert_called_with(spec)
+
+
+def test_live_trie_count_is_part_of_the_worker_agreement() -> None:
+    value = config()
+    instance = worker(value)
+    report = readiness.worker_backend_readiness(instance)
+    assert readiness.validate_worker_readiness(value, [report], expected_workers=1) == 1
+    instance.model_runner.constraint_backend = SimpleNamespace(
+        info=SimpleNamespace(table_metadata=SimpleNamespace(trie_count=3))
+    )
+    other = readiness.worker_backend_readiness(instance)
+    assert readiness.validate_worker_readiness(value, [other, other], expected_workers=2) == 3
+    with pytest.raises(RuntimeError, match="Workers disagree"):
+        readiness.validate_worker_readiness(value, [report, other], expected_workers=2)
+    del report["trie_count"]
+    with pytest.raises(RuntimeError, match="Trie count"):
+        readiness.validate_worker_readiness(value, [report], expected_workers=1)
