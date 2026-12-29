@@ -335,6 +335,17 @@ def normalize_excluded_sids(
         ) from None
 
 
+class NormalizedExcludedSids(tuple[np.ndarray | None, ...]):
+    """Frontend-owned rows in prompt order, safe to reuse until wire validation."""
+
+    @classmethod
+    def from_raw(cls, values: ExcludedSids, *, supported: bool) -> NormalizedExcludedSids:
+        return cls(
+            normalize_excluded_sids(value, prompt_index=index, supported=supported)
+            for index, value in enumerate(values)
+        )
+
+
 def _create_batch_request(
     *,
     session_id: str,
@@ -353,7 +364,6 @@ def _create_batch_request(
         not isinstance(excluded_sids, (list, tuple)) or len(excluded_sids) != len(engine_requests)
     ):
         raise BeamSearchRequestError("excluded_sids must contain one entry per prompt")
-    supported = excluded_sids is None or beam_limits(vllm_config).supports_sid_exclusions
     if trie_ids is None:
         trie_ids = (0,) * len(engine_requests)
     if (
@@ -430,6 +440,12 @@ def _create_batch_request(
         # Beam decision and KV state, which execution still retains.
         include_parent_beam_indices=False,
     )
+    # HTTP has already normalized the entire request before choosing a route.
+    # Plain arrays, even canonical ones, still belong to their caller.
+    if excluded_sids is not None and not isinstance(excluded_sids, NormalizedExcludedSids):
+        excluded_sids = NormalizedExcludedSids.from_raw(
+            excluded_sids, supported=beam_limits(vllm_config).supports_sid_exclusions
+        )
     request = BeamBatchRequest(
         protocol_version=BEAM_BATCH_PROTOCOL_VERSION,
         batch_id=session_id,
@@ -438,13 +454,7 @@ def _create_batch_request(
                 item_index=index,
                 request=request,
                 trie_id=trie_ids[index],
-                excluded_sids=(
-                    None
-                    if excluded_sids is None
-                    else normalize_excluded_sids(
-                        excluded_sids[index], prompt_index=index, supported=supported
-                    )
-                ),
+                excluded_sids=None if excluded_sids is None else excluded_sids[index],
             )
             for index, request in enumerate(engine_requests)
         ),

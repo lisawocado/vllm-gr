@@ -9,18 +9,19 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    import numpy as np
     from vllm.inputs import EngineInput
     from vllm.lora.request import LoRARequest
     from vllm.outputs import RequestOutput
     from vllm.sampling_params import BeamSearchParams
 
-    from vllm_gr.entrypoints.beam_search.protocol import ExcludedSids, SidList
+    from vllm_gr.entrypoints.beam_search.protocol import ExcludedSids
 
 _ADMISSION_REJECTION_PATCH_MARKER = "_vllm_gr_admission_rejection_patch"
 _CLIENT_REQUEST_ID_PATCH_MARKER = "_vllm_gr_client_request_id_patch"
 _SUBMIT_REQUEST_ID_PATCH_MARKER = "_vllm_gr_submit_request_id_patch"
 # Per-prompt (trie_id, excluded_sids) records a split completion hands to its prompts.
-_COMPLETION_PROMPTS: ContextVar[Iterator[tuple[int | None, SidList | None]] | None] = ContextVar(
+_COMPLETION_PROMPTS: ContextVar[Iterator[tuple[int | None, np.ndarray | None]] | None] = ContextVar(
     "completion_prompts", default=None
 )
 _BEAM_PREFLIGHT_COUNT: ContextVar[int | None] = ContextVar("gr_beam_preflight_count", default=None)
@@ -56,7 +57,12 @@ def beam_search_dispatch(
             raise RuntimeError("the completion fallback made more Beam calls than prompts")
         trie_id, sids = record
         trie_ids = None if trie_id is None else [trie_id]
-        excluded_sids = None if sids is None else [sids]
+        if sids is not None:
+            from vllm_gr.entrypoints.beam_search.input_processor import (
+                NormalizedExcludedSids,
+            )
+
+            excluded_sids = NormalizedExcludedSids((sids,))
     from vllm_gr.config.execution import require_beam_config
     from vllm_gr.entrypoints.openai.serving_engine import beam_search
 
