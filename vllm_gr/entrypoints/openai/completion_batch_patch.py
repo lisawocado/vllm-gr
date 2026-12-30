@@ -39,7 +39,7 @@ from vllm_gr.entrypoints.beam_search.exceptions import (
     BeamSearchPrefillBudgetError,
     BeamSearchRequestError,
 )
-from vllm_gr.entrypoints.beam_search.input_processor import normalize_excluded_sids
+from vllm_gr.entrypoints.beam_search.input_processor import NormalizedExcludedSids
 from vllm_gr.entrypoints.beam_search.request_params import resolve_request_widths
 from vllm_gr.entrypoints.openai.protocol import misplaced_excluded_sids, shown_key
 from vllm_gr.logger import init_logger
@@ -52,7 +52,6 @@ from vllm_gr.v1.beam.admission import (
 from vllm_gr.v1.beam.batch_contracts import SUPPORTED_BEAM_BATCH_SIZES
 
 if TYPE_CHECKING:
-    import numpy as np
     from fastapi import Request
     from vllm.entrypoints.openai.completion.protocol import CompletionRequest
     from vllm.outputs import RequestOutput
@@ -154,7 +153,7 @@ async def _create_completion_batched(
     raw_request: Request | None,
     engine_inputs: list,
     batch_params: BeamSearchParams,
-    excluded_sids: list[np.ndarray | None] | None = None,
+    excluded_sids: NormalizedExcludedSids | None = None,
 ) -> object:
     """Run one session holding every input and convert the result once."""
     request_id = f"cmpl-{self._base_request_id(raw_request, request.request_id)}"
@@ -228,7 +227,7 @@ async def _decline(
     serving,
     request: CompletionRequest,
     raw_request: Request | None,
-    exclusions: list[np.ndarray | None] | None,
+    exclusions: NormalizedExcludedSids | None,
     count: int,
     reason: str,
 ) -> object:
@@ -251,7 +250,7 @@ async def _decline(
 
 def _excluded_sids_per_prompt(
     request, *, supported: bool, vocab_size: int | None = None
-) -> list[np.ndarray | None] | None:
+) -> NormalizedExcludedSids | None:
     """Normalize each prompt's SIDs from ``vllm_xargs``.
 
     The value holds one list per prompt, also for a single prompt; null means no list.
@@ -265,12 +264,7 @@ def _excluded_sids_per_prompt(
         or any(entry is not None and not isinstance(entry, (list, tuple)) for entry in value)
     ):
         raise BeamSearchRequestError("excluded_sids must contain one list per prompt")
-    return [
-        normalize_excluded_sids(
-            entry, prompt_index=index, supported=supported, vocab_size=vocab_size
-        )
-        for index, entry in enumerate(value)
-    ]
+    return NormalizedExcludedSids.from_raw(value, supported=supported, vocab_size=vocab_size)
 
 
 async def _delegate_completion(serving, request, raw_request, exclusions):
