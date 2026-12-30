@@ -65,8 +65,12 @@ llm = GRLLM(
 
 For Beam inference, call `llm.beam_search()` with `BeamSearchParams` as shown
 in the [offline example](../../examples/offline_inference/beam_search/README.md).
-Its default `output_mode="full"` returns vLLM Beam sequence objects;
-`output_mode="compact"` selects compact results.
+The default `output_mode="full"` returns vLLM Beam sequence objects with the
+prompt included. On supported slotted sequences, reading `tokens`, `logprobs`
+or `text` materializes that beam lazily. Choose `output_mode="compact"` for
+generated token IDs and scores without decoding text or copying the prompt
+per beam. See [where Beam text is decoded](../serving/grpc.md#where-beam-text-is-decoded)
+for the offline, HTTP and gRPC paths.
 
 ### Precedence
 
@@ -149,6 +153,33 @@ along with `gr.sid_stage_vocab: true`, `gr.constraint_mode: none` and
 `gr.max_decode_steps` of at most 3. The loader validates the GR settings before
 `AsyncEngineArgs` is constructed. GR serve and `GRLLM` supply the Ascend
 integration's worker-decision default before that validation.
+
+## Model compilation
+
+To disable automatic model compilation without setting `enforce_eager`, use
+vLLM's native `compilation_config.mode` option. For Python:
+
+```python
+llm = GRLLM(model="/models/example", gr={}, compilation_config={"mode": "NONE"})
+```
+
+For `vllm serve --gr`, pass `--compilation-config '{"mode":"NONE"}'`.
+Both entry points also accept this top-level startup YAML:
+
+```yaml
+compilation-config:
+  mode: NONE
+gr: {}
+```
+
+An explicit Python `compilation_config` or CLI `--compilation-config` replaces
+the entire YAML `compilation-config` block. Include any graph settings you
+want to keep in the explicit argument.
+
+Model compilation and graph replay are separate settings. Disabling compilation
+does not guarantee that every graph mode is supported, that replay occurs, or
+that results are numerically identical. Check the effective startup settings
+and validate the desired replay and workload on the target device.
 
 ## OneRec on CUDA
 
