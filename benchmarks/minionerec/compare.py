@@ -11,8 +11,8 @@ report gives each side's metrics and paired differences (candidate minus referen
 the lower bounds of both the HR@10 and the NDCG@10 difference are above ``-margin``.
 It is null, with the reasons in ``not_evaluated``, when the files cannot
 support a verdict: a partial split, a file without ``row`` labels whose rows differ from the
-pinned split, a row with fewer than 10 beams, or a beam score that is not finite. Scores are
-optional; ``evaluate.py`` writes none. If no row on one side reaches 10 beams, there is no
+pinned split, a row with fewer than 10 beams, an empty SID in the reference top 10, or a
+non-finite beam score. Scores are optional. If no row on one side reaches 10 beams, there is no
 K=10 to compare: that is an error, and no report is written.
 
 Usage::
@@ -205,6 +205,7 @@ def compare(
         "partial split": not full_split,
         "rows that differ from the pinned split": full_split and not known_rows,
         "a row with fewer than 10 beams": min(s["min_beams"] for s in stats.values()) < 10,
+        "empty SID in reference top 10": any("" in beams[:10] for beams in lists["reference"]),
         "NaN or infinite beam scores": not all(map(math.isfinite, scores)),
     }
     reasons = [reason for reason, found in problems.items() if found]
