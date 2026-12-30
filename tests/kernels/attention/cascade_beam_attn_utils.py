@@ -11,18 +11,16 @@ from typing import Any
 
 import torch
 
+from tests.helpers.attention_reference import gather_paged_kv_reference
+
+# Re-exported for the NPU test and the benchmark, which import them from here.
+from tests.kernels.attention.cascade_beam_attn_cases import NPU_CASES as NPU_CASES
+from tests.kernels.attention.cascade_beam_attn_cases import NUM_HEADS as NUM_HEADS
 from vllm_gr.v1.attention.backends.cuda.context import CudaBeamAttentionContext
 from vllm_gr.v1.attention.backends.cuda.metadata import CudaBeamAttentionMetadataBuilder
 from vllm_gr.v1.beam import BEAM_DATA_VAR
 from vllm_gr.v1.beam.attention_context import BeamAttentionContext
 from vllm_gr.v1.beam.session import BeamSearchSession
-
-NUM_HEADS = [(4, 4), (8, 2), (16, 2)]
-# (queries per beam, complete KV length, suffix KV length).
-CASES = [(1, 32, 8), (1, 64, 4), (1, 16, 4), (1, 16, 7), (1, 128, 1), (1, 32, 7)]
-NO_SHARED_PREFIX_CASE = (1, 8, 8)
-GPU_CASES = [NO_SHARED_PREFIX_CASE, *CASES]
-NPU_CASES = CASES
 
 
 @dataclass
@@ -141,9 +139,9 @@ def iter_beam_segments(
 ) -> Iterator[tuple[int, int, torch.Tensor, torch.Tensor]]:
     """Concatenate each beam's dense history without using production layout helpers."""
     for request in range(inputs.batch_size):
-        blocks = inputs.block_tables[request].long()
-        prefix_k = inputs.key_cache[blocks].flatten(0, 1)[: inputs.shared_tokens_len]
-        prefix_v = inputs.value_cache[blocks].flatten(0, 1)[: inputs.shared_tokens_len]
+        blocks = inputs.block_tables[request]
+        prefix_k = gather_paged_kv_reference(inputs.key_cache, blocks, inputs.shared_tokens_len)
+        prefix_v = gather_paged_kv_reference(inputs.value_cache, blocks, inputs.shared_tokens_len)
         for beam in range(inputs.beam_width):
             yield (
                 request * inputs.beam_width + beam,

@@ -218,13 +218,16 @@ class OneRecNPUGraphTestWorkerExtension:
             with pytest.raises(RuntimeError, match="drained GR session"):
                 getattr(self, "reload_weights")(weights_iterator=iter(()))
 
-    def onerec_npu_trace_start(self, *, trace_user_kv: bool = False) -> None:
+    def onerec_npu_trace_start(
+        self, *, trace_user_kv: bool = False, trace_scores: bool = False
+    ) -> None:
         if getattr(self, "_onerec_trace", None) is not None:
             raise RuntimeError("an NPU forward trace is already active")
         self._onerec_trace = NPUV2BeamTrace(
             getattr(self, "model_runner"),
             capture_prefill_inputs=True,
             capture_user_kv=trace_user_kv,
+            capture_scores=trace_scores,
         )
 
     def onerec_npu_trace_stop(self) -> list[dict[str, Any]]:
@@ -330,7 +333,6 @@ def _onerec_setup(
 
         if not xattention.is_available():
             raise RuntimeError("XAttention operators are required for the Ascend Beam graph test")
-        config["npu_decode_execution"] = "xllm"
         config.update(_graph_test_settings(os.environ))
 
     engine_kwargs: dict[str, Any] = {
@@ -426,7 +428,6 @@ def _run_npu_ready_parity(work_dir: Path, *, online: bool) -> None:
     config.update(
         beam_graph_enabled=True,
         decode_graph_batch_size=1,
-        npu_decode_execution="xllm",
         npu_bsnd_capture_specs="",
         prefill_token_buckets=[128],
     )

@@ -10,14 +10,17 @@ Treat sibling checkouts as references unless the task explicitly targets them.
 Verify the imported runtime before relying on a checkout.
 
 - For setup and PR workflow, read [CONTRIBUTING.md](CONTRIBUTING.md).
+- For an author's pre-submission check, use the [GR precheck skill](.agents/skills/vllm-gr-precheck/SKILL.md).
 - For PR review or re-review, use the [GR review skill](.agents/skills/vllm-gr-pr-review/SKILL.md).
 - Before changing runtime behavior, use [development navigation](docs/contributing/development.md)
   to find the owning code and read the relevant linked contract.
+- To upgrade vLLM or its paired runtime dependencies, use the
+  [upstream upgrade skill](.agents/skills/vllm-gr-upstream-upgrade/SKILL.md).
 - For configuration implementation changes, use the
   [configuration change skill](.agents/skills/vllm-gr-config-change/SKILL.md).
 - For performance tuning, benchmark runs, comparisons or result analysis, use the
   [benchmark skill](.agents/skills/vllm-gr-benchmark/SKILL.md).
-- To select or run regression tests for a change, use the
+- To select or run regression tests or write a PR Test Result, use the
   [GR test skill](.agents/skills/vllm-gr-test/SKILL.md). Check the
   [validation levels](docs/contributing/ci/test_levels.md#validation-levels)
   and the affected tests' fixtures and device requirements before selection.

@@ -42,7 +42,14 @@ class BeamSearchSession:
         self.slot = slot
         self.context = context  # shared ref, not owned
 
-    def begin_session(self, beam_width: int, prefix_len: int, *, decision_index: int | None = None):
+    def begin_session(
+        self,
+        beam_width: int,
+        prefix_len: int,
+        *,
+        decision_index: int | None = None,
+        reset_decision: bool = True,
+    ):
         """Start a beam search session. Resets slot state (lazy KV reset).
 
         ``decision_index`` selects a physical decision row for the independent
@@ -65,13 +72,15 @@ class BeamSearchSession:
         state.prefix_len = prefix_len
         state.is_last_step = False
         state.is_active = True
-        # Clear the previous session's scores and sequence history before Prefill.
-        decision = getattr(self.context, "decision", None)
-        if decision is not None:
-            if decision_index is None:
-                decision.reset()
-            else:
-                decision.reset(decision_index)
+        # Clear the previous session's scores and sequence history before Prefill,
+        # unless a batched session reset has already cleared these decision rows.
+        if reset_decision:
+            decision = getattr(self.context, "decision", None)
+            if decision is not None:
+                if decision_index is None:
+                    decision.reset()
+                else:
+                    decision.reset(decision_index)
 
     def end_session(self):
         """End a beam search session. Releases slot from registry."""
@@ -90,10 +99,8 @@ class BeamSearchSession:
             from vllm_gr.v1.beam.reorder import reorder_unshared_kv
 
             # Hand the context's PER-LAYER [num_layers, ...] aux buffers to the
-            # reorder dispatcher.  In cascade mode the fused Triton path uses
-            # the whole tensor for its single all-layer launch; the per-layer
-            # reference slices it with [layer]; xllm reorders in place and
-            # ignores aux.
+            # reorder dispatcher. The fused Triton path uses the whole tensor
+            # for its all-layer launch; the reference uses per-layer slices.
             aux_key = getattr(self.context, "aux_key_buf", None)
             aux_value = getattr(self.context, "aux_value_buf", None)
             pool_key_ptrs = getattr(self.context, "pool_key_ptrs", None)
@@ -109,7 +116,6 @@ class BeamSearchSession:
                 pool_key_ptrs=pool_key_ptrs,
                 pool_value_ptrs=pool_value_ptrs,
                 layout_prevalidated=layout_prevalidated,
-                decode_mode=self.context.decode_mode,
             )
         state.decode_step += 1
 

@@ -34,6 +34,7 @@ class AscendAttentionMetadata(AttentionMetadata):
     slot_mapping: torch.Tensor | None
     causal_mask: torch.Tensor | None = None
     graph_prefill: PrefillGraph | None = None
+    fresh_disjoint: bool = False
 
 
 @dataclass
@@ -152,21 +153,6 @@ class AscendAttentionImpl(AttentionImpl[AscendAttentionMetadata]):
         self.num_kv_heads = num_kv_heads or num_heads
         self.head_size = head_size
         self.scale = scale
-        self._gr_execution = None
-
-    def validate_execution(self, execution):
-        from .ops import xattention
-
-        if execution is not xattention or not execution.is_available():
-            raise RuntimeError("Ascend Beam requires XAttention")
-
-    def bind_gr_attention_execution(self, execution):
-        self.validate_execution(execution)
-        self._gr_execution = execution
-
-    def release_gr_attention_execution(self, execution):
-        if self._gr_execution is execution:
-            self._gr_execution = None
 
     def forward(
         self,
@@ -185,9 +171,8 @@ class AscendAttentionImpl(AttentionImpl[AscendAttentionMetadata]):
         if isinstance(attn_metadata, BeamDecodeMetadata):
             from .ops import xattention
 
-            execution = self._gr_execution or xattention
             suffix_k, suffix_v = attn_metadata.suffix_caches[layer.layer_name]
-            result = execution.xattention_decode(
+            result = xattention.xattention_decode(
                 query,
                 key,
                 value,
@@ -219,14 +204,27 @@ class AscendAttentionImpl(AttentionImpl[AscendAttentionMetadata]):
             if metadata.slot_mapping is None:
                 raise ValueError("Paged Ascend attention requires a slot mapping")
             key_cache, value_cache = kv_cache.unbind(0)
-            torch_npu.npu_scatter_pa_kv_cache(
-                key=key.contiguous(),
-                value=value.contiguous(),
-                key_cache=key_cache,
-                value_cache=value_cache,
-                slot_mapping=metadata.slot_mapping.contiguous(),
-                cache_mode="Norm",
-            )
+            owner = getattr(metadata.graph_prefill, "zero_cache", None)
+            if owner is not None:
+                from .ops.zero_page import write_live_rows
+
+                write_live_rows(
+                    key.contiguous(),
+                    value.contiguous(),
+                    key_cache,
+                    value_cache,
+                    metadata.slot_mapping,
+                    owner.num_blocks,
+                )
+            else:
+                torch_npu.npu_scatter_pa_kv_cache(
+                    key=key.contiguous(),
+                    value=value.contiguous(),
+                    key_cache=key_cache,
+                    value_cache=value_cache,
+                    slot_mapping=metadata.slot_mapping.contiguous(),
+                    cache_mode="Norm",
+                )
             block_size = key_cache.shape[1]
             flat_key = key_cache.view(key_cache.shape[0], block_size, -1)
             flat_value = value_cache.view(value_cache.shape[0], block_size, -1)

@@ -8,6 +8,12 @@ from __future__ import annotations
 from typing import Any
 
 
+def _trace_ints(values: Any) -> list[int]:
+    # Packed Prefill passes device tensors. Snapshot the whole vector before
+    # RPC so the trace never contains scalar tensors or NumPy scalars.
+    return list(values.tolist() if hasattr(values, "tolist") else values)
+
+
 class NPUV2BeamTrace:
     """Observe the real GR frame, eager input metadata and graph replay counters."""
 
@@ -17,6 +23,7 @@ class NPUV2BeamTrace:
         *,
         capture_prefill_inputs: bool = False,
         capture_user_kv: bool = False,
+        capture_scores: bool = False,
     ) -> None:
         from vllm_gr.v1.beam.dispatch import GR_STAGE_OUTPUT_ATTR
         from vllm_gr.v1.beam.execution_batch import BeamBatchExecutionView
@@ -62,6 +69,25 @@ class NPUV2BeamTrace:
             if capture_user_kv and view.kind == "prefill":
                 (scheduled,) = frame.scheduled_new_reqs
                 event["computed_tokens"] = scheduled.num_computed_tokens
+                event["user_kv_managed"] = metadata.user_kv_managed
+                event["user_kv_cached_tokens"] = metadata.user_kv_cached_tokens
+            if capture_scores and view.stage_index:
+                # Snapshot the preceding decision before Decode reuses its buffers.
+                # Host reads synchronize, so keep them out of normal graph tests.
+                state = self.execution.beams
+                event["previous_beams"] = [
+                    [
+                        list(tokens) + [score]
+                        for tokens, score, keep in zip(ids, scores, valid, strict=True)
+                        if keep
+                    ]
+                    for ids, scores, valid in zip(
+                        state.sequences.tolist(),
+                        state.scores.tolist(),
+                        state.valid_mask.tolist(),
+                        strict=True,
+                    )
+                ]
             self.events.append(event)
             try:
                 return execute(frame)
@@ -76,7 +102,7 @@ class NPUV2BeamTrace:
                     event["attention"] = {
                         "block_size": self.runtime.kv_cache.block_size,
                         "block_table": [list(row) for row in batch.block_tables],
-                        "slot_mapping": list(batch.slot_mapping),
+                        "slot_mapping": _trace_ints(batch.slot_mapping),
                     }
             return states, batch
 
@@ -94,7 +120,7 @@ class NPUV2BeamTrace:
             replay = {}
             padded = num_tokens
             prefill_layout = None
-            if changed and changed[0] in ("TND", "BSND"):
+            if changed and changed[0] in ("TND", "BSND", "BNSD"):
                 prefill_layout, padded = graph.last_prefill_replay
                 replay[str(padded)] = after[prefill_layout] - before[prefill_layout]
             runtime_mode = "FULL" if changed else "NONE"
@@ -107,10 +133,12 @@ class NPUV2BeamTrace:
                 padded_tokens=padded,
                 gr_prefill_replay_delta=replay,
             )
+            if capture_scores and not capture_user_kv and event["kind"] == "prefill":
+                event["prefill_layout"] = prefill_layout
             if capture_inputs and event["kind"] == "prefill":
                 event.update(
-                    input_ids=list(input_ids),
-                    positions=list(positions),
+                    input_ids=_trace_ints(input_ids),
+                    positions=_trace_ints(positions),
                     input_ids_shape=[num_tokens],
                     positions_shape=[len(positions)],
                     prefill_layout=prefill_layout,

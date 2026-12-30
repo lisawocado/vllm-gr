@@ -23,10 +23,10 @@ case "${1:-cuda}" in
   npu)
     image="${repository}:vllm-gr-npu-${BUILDKITE_COMMIT}-a2"
     dockerfile="docker/Dockerfile.npu.ci"
-    npu_build_files=(docker/npu-ci.hcl docker/ascend/runtime-constraints.txt
+    npu_build_files=(docker/npu-ci.hcl docker/ascend/pip-install.sh docker/ascend/runtime-constraints.txt
       docker/ascend/triton-torch-cxx20.patch docker/ascend/xllm-ops-info.patch
       tools/npu/build_xllm_binding.py tools/packaging/apply_gr_cli_patch.py
-      docs/cli/patches/vllm-0.36.0rc0-gr-cli.patch)
+      docs/cli/patches/vllm-0.36.0-gr-cli.patch)
     ;;
   *) echo "Usage: $0 [cuda|npu]" >&2; exit 2 ;;
 esac
@@ -36,13 +36,23 @@ if [[ "$repository" == public.ecr.aws/* ]]; then
     | docker login --username AWS --password-stdin public.ecr.aws
 fi
 
+docker buildx inspect "$builder" >/dev/null 2>&1 \
+  || docker buildx create --name "$builder" --driver docker-container
+
+if [[ "$dockerfile" == docker/Dockerfile.ci.candidate ]]; then
+  if [[ -n "${VLLM_GR_CUDA_CACHE_REPOSITORY:-}" ]]; then
+    exec python3 .buildkite/common/scripts/cuda_cache.py "$builder" "$image" "${@:2}"
+  fi
+  # Never fall back to the writable image repository for the canary cache.
+  exec docker buildx build --builder "$builder" --push --progress=plain \
+    --file "$dockerfile" --tag "$image" .
+fi
+
 cache_key="$(sha256sum "$dockerfile" "${dockerfile}.dockerignore" pyproject.toml setup.py \
   tools/packaging/git_version.py requirements/*.txt "${npu_build_files[@]}" | sha256sum | cut -c1-16)"
 cache_ref="${repository}:vllm-gr-deps-cache-${cache_key}"
 echo "Building ${image} with cache ${cache_ref}"
 
-docker buildx inspect "$builder" >/dev/null 2>&1 \
-  || docker buildx create --name "$builder" --driver docker-container
 if [[ "${1:-cuda}" == npu ]]; then
   exec docker buildx bake --builder "$builder" --file docker/npu-ci.hcl --push \
     --progress=plain --set "npu.tags=$image" \

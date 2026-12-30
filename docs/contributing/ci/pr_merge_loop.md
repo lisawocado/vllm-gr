@@ -16,7 +16,10 @@ The [pre-commit workflow](../../../.github/workflows/pre-commit.yaml)
 runs static checks on non-draft PRs without requiring a `ready` label.
 It also checks documentation: Markdown, YAML, spelling, allowed characters,
 filenames, line endings and whitespace. It checks all tracked files, including
-documentation in mixed code changes. These checks do not require an accelerator. The
+documentation in mixed code changes. After the text checks, it builds the
+complete site with `mkdocs build --strict`, so missing pages, broken internal
+links and stale legacy redirect anchors fail the PR. These checks do not
+require an accelerator. The
 [wheel contents](../../../.github/workflows/wheel-contents.yml) and
 [wheel build](../../../.github/workflows/build_wheel.yml) workflows have
 their own triggers. Maintainers apply any required labels and arrange
@@ -45,8 +48,8 @@ The CUDA and NPU `ready` pipelines each run a single L2 OneRec offline/online
 parity case on their respective devices. Both start separate engines with
 separate compile caches and compare ordered beam tokens and scores for one
 prompt. The CUDA case uses constrained Beam Search with ModelRunner V2 and the
-default capture batch sizes. The NPU case uses the vendor ModelRunner V2 with Ascend
-graph replay. Broader OneRec coverage runs in L3 Merge.
+default capture batch sizes. The NPU case uses the native `AscendModelRunner`
+with graph replay. Broader OneRec coverage runs in L3 Merge.
 
 See the [CPU L1 comparison](l1_parity.md) for the optional paired test on main.
 
@@ -56,14 +59,46 @@ Set `VLLM_GR_CUDA_CI_LAYERED=1` at the Buildkite build level to try
 [the layered CUDA recipe](../../../docker/Dockerfile.ci.candidate).
 The image builder, L4 jobs and CPU parity job use `vllm-gr-<commit>-layered`
 for the trial. Leave the flag unset for the original `vllm-gr-<commit>` image.
-Both builds can use the same repository, including on retries. The recipes
-have separate cache keys. NPU builds ignore the flag.
+Both builds can use the same image repository, including on retries. NPU
+builds ignore the flag.
 
 On a fresh builder, check that both recipes install the same runtime and
 provide the same FlashInfer kernels. With a warm cache, edit a GR source file
 and check that the `cuda-deps` install stays cached while the wheel rebuilds.
 A change to a CUDA requirement must invalidate the install. Compare selected
 test IDs, skips, outcomes and benchmark evidence before promotion.
+
+#### Shared BuildKit cache
+
+The layered build starts without a remote cache. To try sharing one, provision
+a separate registry repository and set `VLLM_GR_CUDA_CACHE_REPOSITORY` to its
+untagged path at build level, for example `registry.example.org/gr/cuda-cache`.
+Keep `VLLM_GR_CUDA_CI_LAYERED=1` for producers and consumers.
+
+1. Enforce the boundary at the registry before enabling the trial. Give PR
+   agents pull access to the cache and push access to the test image repository.
+   Grant cache writes only to the protected `main` image job through a trusted
+   agent identity. Keep that identity out of PR jobs, including forks. Verify
+   that a PR identity cannot push a cache tag even with a modified build script.
+2. On a push to `main`, the uploader resolves the CUDA base and serializes
+   publishers with the same dependency key. The key covers the target platform,
+   base digest, recipe (including Python and the wheel hash), ignore file,
+   requirements and project metadata. The worker checks the key again. PRs,
+   rebuilds and comment jobs can only import. Every build pushes its own
+   commit-tagged image.
+3. Check the `CUDA cache` JSON line in the image job. Compare the digest used
+   for import with the publisher's export digest. Check `import_status`
+   separately from `stages` because local hits can mask a failed registry
+   import. For a cached step, `phases` spans the earliest start through the
+   final completion, including download and extraction. Compare timestamps on
+   a shared timeline because cache export and image push can overlap.
+   Missing byte counters or export metadata appear as `null`. Use registry
+   transfer logs when BuildKit omits byte counts.
+
+If lookup fails the job builds from the checkout. A late cache blob read
+failure triggers one cold retry. Cache export is best effort. To stop sharing,
+unset `VLLM_GR_CUDA_CACHE_REPOSITORY`. Unset the layered flag to restore the
+original CUDA build and cache namespace.
 
 ### Additional Ready tests for runtime changes
 
@@ -77,7 +112,7 @@ existing Ready tests still run.
 | Scheduler, engine, configuration, runtime initialization or shared Beam, worker, attention, operator or constraint code | Both jobs below |
 | The public Beam API in `vllm_gr/entrypoints/llm.py`, requests and sessions under `vllm_gr/entrypoints/beam_search/`, or sampling parameters in `vllm_gr/sampling_params.py` | Both jobs below |
 | CUDA worker, backend, operator, platform or Beam prefix calibration and policy | [OneRec scheduler](../../../.buildkite/test-cuda-merge.yml) on L4 |
-| Ascend or NPU worker, backend, operator, platform or NPU build tools | [NPU E2E](../../../.buildkite/test-npu-merge.yml) on A2B3 |
+| Ascend worker, backend, operator, platform or NPU build tools | [NPU E2E](../../../.buildkite/test-npu-merge.yml) on A2 |
 
 For example, a change to `vllm_gr/v1/core/sched/scheduler_patch.py` selects
 both jobs. A change under `vllm_gr/v1/worker/cuda/` selects only the extra
@@ -90,6 +125,20 @@ but no `merge-test`, [native NPU Nightly](../../../tools/ci/run_native_npu_tests
 already covers the NPU Merge tests. Ready still adds the CUDA scheduler job
 for CUDA or shared changes because CUDA Nightly omits it.
 
+### Ready coverage experiment
+
+Set `VLLM_GR_READY_SHADOW=1` to add an advisory Buildkite annotation for
+webhook PR builds with only the `ready` label. The selector lists proposed
+skips and their reasons. It always uploads the original steps, including
+CPU L1 on the CUDA image and any additional L3 jobs. An annotation failure
+does not block the upload.
+
+Both sides of a rename and every other changed path must match the same
+explicit `SHADOW_PATHS` allowlist. Unresolved diffs and unlisted paths
+produce no proposed skips. Drafts, rebuilds, retries, combined labels and
+nightly builds are outside the experiment. Compare the proposed job keys
+with actual failures on the same revision before considering a routing change.
+
 ### Buildkite nightly tests
 
 The [CUDA nightly](../../../.buildkite/test-cuda-nightly.yml) and
@@ -97,6 +146,9 @@ The [CUDA nightly](../../../.buildkite/test-cuda-nightly.yml) and
 device tests by directory, with separate jobs for full-model E2E tests.
 CUDA tests that inspect the in-process engine run in a separate kernel job.
 The E2E jobs upload JSON results from their pytest temporary directories.
+The dedicated [NPU offline benchmark](../../../tests/e2e/test_npu_offline_benchmark.py)
+job checks for a visible device before starting pytest. A missing runtime
+or unavailable device fails the job. Local host runs can still skip the test.
 
 Both pipelines run on `main` builds with `NIGHTLY=1`, or non-draft PRs
 targeting `main` with the `nightly-test` label. Nightly uploads depend on
@@ -121,7 +173,8 @@ ignoring Python path overrides for monitoring, without activating that environme
 or changing the test command's `PATH`. Plotting's NumPy dependency
 therefore does not replace NumPy in the CUDA/NPU inference environment.
 
-Each job writes `cpu-metrics/<BUILDKITE_JOB_ID>/cpu.csv`, `cpu.png`, and
+Each invocation creates `cpu-metrics/<BUILDKITE_JOB_ID>/run-<unique>/` and writes
+`cpu.csv`, `cpu.png`, and
 `summary.json`. The chart shows total, user, and system CPU cores used, plus
 CPU throttling time per sample. One core means one CPU-second consumed per
 wall-clock second (equivalent to 100% of one logical CPU). The summary includes
@@ -137,13 +190,29 @@ Every 60 seconds, a separate publishing thread uploads a uniquely named PNG
 and refreshes a collapsed, job-specific build annotation. Open the build's
 Annotations tab to view the latest chart while tests run. The final chart, CSV, and summary
 are available in the job's Artifacts after completion. Uploaded snapshot copies
-are removed locally, and the final artifact patterns select only these three
-files. Temporary snapshot copies are also removed after failed uploads;
+are removed locally. After workers stop, the wrapper explicitly uploads the
+completed CSVs and only the summary/charts successfully generated by that
+finalization, prioritizing both CSVs and
+the JSON summary before PNG files, with a separate shared
+40-second final-upload budget. The pipeline adds no monitor artifact wildcards and preserves existing unrelated
+artifact rules. For a comment build that loads this selector from `main` while the checkout still uses an
+older monitor, a short shell tail uploads that monitor's legacy `cpu.csv`, `cpu.png` and
+`summary.json` from `cpu-metrics/<BUILDKITE_JOB_ID>/` after the command, gated on the
+checkout using a legacy monitor and bounded by one shared 30-second timeout so a stalled
+agent cannot hold the job open. When the current monitor runs, the fallback is skipped so
+stale fixed-name files are not selected. Paths are scoped to the current
+job ID, so other attempts' files are not selected. The shell traps TERM/INT with a no-op
+command rather than ignoring them, so cancellation during monitor startup stops the
+monitor before the command launches while keeping the shell alive for monitor cleanup
+and final uploads once the command is running.
+Temporary snapshot copies are also removed after failed uploads;
 remote snapshots remain available at the one-minute cadence. Upload or annotation
 failures include captured diagnostics in the logs and do not change the test
 result. Sampling continues independently while a snapshot is rendered or uploaded. If the publishing thread
-does not stop within the shutdown wait, final rendering is skipped to avoid
-concurrent writes; the most recent uploaded snapshot remains available.
+or a sampler does not stop within the shutdown wait, final rendering, JSON
+and PNG uploads are skipped to avoid concurrent writes. Each stopped sampler's
+CSV can still be uploaded independently; files belonging to live samplers are
+excluded. The most recent uploaded snapshot remains available.
 
 Numeric summary tests run without matplotlib. PNG regression tests use the
 isolated monitor interpreter when present, otherwise the test interpreter if
@@ -153,7 +222,9 @@ and the pytest development dependencies before running `tests/buildkite`.
 
 The collector supports visible cgroup v1 and v2 CPU accounting without elevated
 container privileges. Mount selection prefers namespace roots over subgroup
-bind mounts and does not depend on mountinfo ordering. On hybrid hierarchies,
+bind mounts and does not depend on mountinfo ordering. A mount whose root is
+above or beside the reported membership (for example the inherited `/..` root
+or a sibling cgroup) is rejected rather than treated as the current cgroup. On hybrid hierarchies,
 v2 is preferred over visible v1 accounting only when its `cgroup.controllers`
 lists `cpu`; otherwise v1 accounting and throttling are used.
 Missing accounting disables monitoring with a log message;
@@ -165,6 +236,112 @@ or the separate Docker Buildx image builder. Normal failures and forwarded
 termination signals retain the command exit status and attempt final rendering.
 A forcibly killed pod or lost node may leave only the most recently uploaded
 snapshot. Cluster-side monitoring is needed for complete pod lifecycle coverage.
+
+### Container RAM charts
+
+The same command wrapper samples the command container's memory cgroup every
+second against monotonic deadlines from the start, including a starting
+observation and a final observation for short commands. Wall-clock and elapsed
+timestamps are captured at the same observation point, and a slow read skips
+missed deadlines instead of shifting the schedule. The initial wall-clock
+timestamp is captured with the initial reading, before the child starts. CPU and RAM collection are
+independent: an unavailable controller
+or failed sampler does not disable the other resource. This is container RAM
+accounting, including charged caches and kernel memory where the kernel accounts
+for them, excluding swap. It is not process RSS, host-wide memory or GPU VRAM.
+
+RAM results share the invocation's `cpu-metrics/<BUILDKITE_JOB_ID>/run-<unique>/` directory:
+
+| Artifact | Contents |
+| --- | --- |
+| `memory.csv` | Wall-clock Unix timestamps, elapsed seconds, RAM bytes, limit state, historical peak and raw cumulative event counters. |
+| `memory.png` | Usage, the job's sampled peak, available limit and event changes during the command. |
+| `summary.json` | Existing CPU fields plus a `memory` section with source cgroup, availability, peaks, event deltas and collection errors. |
+
+The refresh schedule uses monotonic 60-second deadlines rather than waiting
+another minute after each upload. CPU and RAM share a 40-second agent-call
+budget per cycle; slow or failed calls can leave an annotation unchanged.
+Rendering time is not bounded by that budget.
+
+Every 60 seconds, RAM uses a separate collapsed job annotation and uniquely
+named image snapshot. A final chart is published when collection and rendering
+finish. Existing CPU charts, artifacts, command shell and signal/exit behavior
+are preserved. Plotting and uploads do not hold sampling locks. CPU and RAM use separate
+CSV locks, so a stalled RAM write or flush cannot block CPU sampling.
+During a periodic refresh, waiting for a CSV lock is bounded by a share of the
+remaining publication budget; a still-busy metric is skipped for that cycle
+and retried on the next refresh. Finalization reads after the samplers stop.
+
+The reader supports visible cgroup v1 and v2 memory controllers, including
+separate v1 memory mounts and hybrid hosts. Optional fields can be absent on
+older kernels. The limit state distinguishes a finite byte limit, unlimited
+memory and an unavailable limit; this is the visible cgroup's local limit,
+not a reconstruction of inaccessible ancestor limits. An unavailable field is
+empty in CSV and null in JSON, rather than a synthetic zero.
+
+`sampled_peak_bytes` is the maximum observed during the command window, including
+the initial and final samples. One-second sampling can miss shorter spikes.
+`kernel_peak_bytes`, when available, is the kernel's historical cgroup peak
+since creation or an external reset. It is explicitly separate from the job
+peak. The monitor never resets counters or writes cgroup controls.
+
+Each refresh captures each CSV once, writes one combined summary, and passes
+the captured data to both chart renderers. Rendering does not reread CSVs or
+rewrite the summary.
+
+Event summaries subtract the initial counter from the final counter. Missing
+observations or decreasing counters make the affected job delta unavailable.
+Final summaries also record `window_complete`: if the sampler could not write,
+flush and close its final observation, all job-wide event deltas are null and
+collection errors are retained. Incomplete CSV rows are excluded from
+aggregation and invalidate event deltas. Valid observations and sampler errors
+are preserved when a trailing row is truncated. If no valid RAM rows were
+persisted, finalization uses the saved sampler state, reports zero persisted
+samples and an incomplete window, and retains null event deltas. If the final
+CSV read itself fails, the saved-state fallback still runs; the read error is
+retained, `samples` is null instead of a confirmed zero and the window is
+incomplete. Observed usage peaks remain available even if
+the last observation could not be persisted. Periodic snapshots still report
+deltas through their latest captured sample.
+OOM allocation events, killed-process counts, available group OOM kills and
+limit hits remain separate:
+for example, v1 `memory.failcnt` counts limit hits, not OOM kills. A process exit
+code of 137 alone is not interpreted as an OOM event. Optional v1 OOM kill
+counts are reported only when the kernel exposes them. In `memory.png`, limit hits use a separate right-hand axis with distinct color and line
+style from OOM counters, both axes share one combined legend, and the window totals
+are written in the panel title so a kill stays visible when limit hits are
+much larger.
+
+Each invocation exclusively creates a fresh output directory. It never scans,
+reuses or deletes previous output files, including similarly named user files.
+Readers, chart publication and final uploads use only that invocation directory.
+Older runs remain on disk and are not selected by monitor uploads. If directory
+creation fails, monitoring is disabled while the command still runs.
+Thread construction and startup failures are isolated per worker; only started
+workers are joined. Baselines are captured before the child starts and the
+monitoring workers (all CSV files included) are started only after it has
+launched, so monitoring does not consume the descriptors or task slots that
+`Popen` needs under a low open-file or process limit. A worker that cannot
+start is non-fatal.
+
+Collection, rendering and upload failures are logged without replacing the
+command exit status. A closed stderr pipe is handled as a best-effort warning
+write and does not change that status either. After sampling starts, a failed RAM read leaves an explicit
+error observation and preserves earlier samples, then retries at the next
+interval while the command is running. Missing event observations keep the
+affected event deltas unavailable even after sampling recovers. Initial controller or usage
+failures are logged and disable only RAM collection. Numerical summaries are saved before optional
+plotting imports. Missing matplotlib therefore does not discard numeric data.
+If the whole command container is killed, the monitor may be killed too; only
+previously uploaded snapshots can remain. The wrapper cannot guarantee a final
+OOM observation or artifacts after pod/node loss.
+
+Regression coverage uses controlled v1/v2 cgroup files, failure injection,
+command exit/signal checks, real PNG generation in the isolated plotting
+interpreter and pipeline artifact checks. Changes should also include a bounded
+Linux sampling smoke. Actual Buildkite artifact/annotation checks require access
+to the corresponding CI jobs; local agent simulations do not establish live CI
+upload or Kubernetes validation.
 
 ### CUDA L4 job credentials
 

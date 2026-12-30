@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import torch
 
 from tests.e2e.npu_beam_diagnostics import NPUV2BeamTrace
 
@@ -122,14 +123,23 @@ def test_exact_prefill_rejects_mismatched_metadata(
 
 
 @pytest.mark.parametrize(
-    ("mode", "batch_size"),
-    [("NONE", 2), ("PIECEWISE", 2), ("FULL", 2), ("FULL", 1)],
+    ("mode", "batch_size", "layout"),
+    [
+        ("NONE", 2, "TND"),
+        ("PIECEWISE", 2, "TND"),
+        ("FULL", 2, "TND"),
+        ("FULL", 1, "TND"),
+        ("FULL", 2, "BNSD"),
+    ],
 )
 @pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("packed", [False, True])
 def test_forward_probe_observes_real_arguments_and_restores(
     mode: str,
     batch_size: int,
+    layout: str,
     fails: bool,
+    packed: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from vllm_gr.v1.beam.dispatch import GR_STAGE_OUTPUT_ATTR
@@ -145,21 +155,22 @@ def test_forward_probe_observes_real_arguments_and_restores(
         request_ids=ids,
     )
     monkeypatch.setattr(BeamBatchExecutionView, "from_stage_metadata", lambda _: view)
+    bucket = 2 * batch_size if layout == "BNSD" else 8
     graph = SimpleNamespace(
-        replays={"TND": 0, "piecewise_decode": 0}, last_prefill_replay=("TND", 8)
+        replays={layout: 0, "piecewise_decode": 0}, last_prefill_replay=(layout, bucket)
     )
 
     def forward(*args: Any) -> str:
         if fails:
             raise RuntimeError("forward failed")
         if mode != "NONE":
-            graph.replays["TND" if mode == "FULL" else "piecewise_decode"] += 1
+            graph.replays[layout if mode == "FULL" else "piecewise_decode"] += 1
         return "observed"
 
-    lengths = (2,) * batch_size
+    lengths = (130 if layout == "BNSD" else 2,) * batch_size
     offsets = tuple(range(0, 2 * batch_size + 1, 2))
     tokens = tuple(range(10, 10 + 2 * batch_size))
-    positions = (0, 1) * batch_size
+    positions = ((128, 129) if layout == "BNSD" else (0, 1)) * batch_size
     attention = SimpleNamespace(query_start_loc=offsets, seq_lens=lengths)
     if batch_size == 1:
         # The probe must report a trailing position independently of input_ids.
@@ -171,6 +182,8 @@ def test_forward_probe_observes_real_arguments_and_restores(
 
     def execute(frame: Any) -> Any:
         runtime.prepare_inputs()
+        if packed:
+            return runtime._forward(torch.tensor(tokens), torch.tensor(positions), (), attention)
         return runtime._forward(tokens, positions, (), attention)
 
     owner = SimpleNamespace(execute=execute)
@@ -204,9 +217,75 @@ def test_forward_probe_observes_real_arguments_and_restores(
         assert event["prefill_layout"] == expected_layout
         assert event["attention"] == {"query_start_loc": list(offsets), "seq_lens": list(lengths)}
         assert event["runtime_mode"] == mode
-        assert event["padded_tokens"] == (8 if mode == "FULL" else len(tokens))
-        assert event["gr_prefill_replay_delta"] == ({"8": 1} if mode == "FULL" else {})
+        assert event["padded_tokens"] == (bucket if mode == "FULL" else len(tokens))
+        assert event["gr_prefill_replay_delta"] == ({str(bucket): 1} if mode == "FULL" else {})
     json.dumps(events, allow_nan=False)
+
+
+@pytest.mark.cpu_test
+@pytest.mark.l1
+def test_score_trace_snapshots_valid_beams_before_decode() -> None:
+    import torch
+
+    from vllm_gr.platforms.npu.beam_state import BeamState
+    from vllm_gr.v1.beam.dispatch import GR_STAGE_OUTPUT_ATTR
+
+    def decode(frame: Any) -> None:
+        # Decode may immediately reuse all three buffers from the previous stage.
+        owner.beams.sequences.zero_()
+        owner.beams.scores.zero_()
+        owner.beams.valid_mask.zero_()
+
+    owner = SimpleNamespace(execute=decode)
+    runtime = SimpleNamespace(
+        beam_execution=owner,
+        _forward=None,
+        prepare_inputs=None,
+        vllm_config=SimpleNamespace(model_config=SimpleNamespace(enforce_eager=True)),
+    )
+    request_ids = ("r0", "r1")
+    sa = BeamState(
+        sequences=torch.tensor([[[101], [102]], [[107], [108]]]),
+        scores=torch.tensor([[-0.125, -0.25], [-0.375, -torch.inf]]),
+        parent_history=None,
+        valid_mask=torch.tensor([[True, True], [True, False]]),
+    )
+    sb = BeamState(
+        sequences=torch.tensor([[[102, 201], [101, 202]], [[107, 203], [107, 204]]]),
+        scores=torch.tensor([[-0.5, -torch.inf], [-0.625, -0.75]]),
+        parent_history=None,
+        valid_mask=torch.tensor([[True, False], [True, True]]),
+    )
+    probe = NPUV2BeamTrace(runtime, capture_scores=True)
+    try:
+        for stage, beams in enumerate((sa, sb), start=1):
+            owner.beams = beams
+            metadata = SimpleNamespace(
+                session_id="batch",
+                session_init=None,
+                owner_generation=1,
+                dispatch_id=stage,
+                stage_index=stage,
+                kind="decode",
+                decode_step=stage - 1,
+                produces_output=True,
+                request_ids=request_ids,
+                num_prompt_tokens_by_request=(128, 128),
+                num_prompt_tokens=256,
+                beam_params=SimpleNamespace(beam_width=2, dynamic_beam_widths=None),
+                output_options=SimpleNamespace(num_return_sequences=2),
+            )
+            owner.execute(SimpleNamespace(**{GR_STAGE_OUTPUT_ATTR: {"batch": metadata}}))
+    finally:
+        events = probe.finish()
+
+    first, second = events
+    assert first["request_ids"] == second["request_ids"] == request_ids
+    assert first["previous_beams"] == [[[101, -0.125], [102, -0.25]], [[107, -0.375]]]
+    assert second["previous_beams"] == [
+        [[102, 201, -0.5]],
+        [[107, 203, -0.625], [107, 204, -0.75]],
+    ]
 
 
 pytestmark = pytest.mark.cpu_test

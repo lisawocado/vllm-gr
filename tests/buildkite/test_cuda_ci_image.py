@@ -35,6 +35,7 @@ def test_canary_and_baseline_push_and_pull_distinct_images(
     repository = "registry.invalid/ci"
     monkeypatch.setenv("BUILDKITE_COMMIT", commit)
     monkeypatch.setenv("VLLM_GR_CI_IMAGE_REPOSITORY", repository)
+    monkeypatch.delenv("VLLM_GR_CUDA_CACHE_REPOSITORY", raising=False)
     directory = REPO_ROOT / ".buildkite"
     scripts = directory / "common/scripts"
     uploader = runpy.run_path(str(scripts / "upload_pipeline.py"))
@@ -50,6 +51,7 @@ def test_canary_and_baseline_push_and_pull_distinct_images(
         assert pushed == f"{repository}:vllm-gr-{commit}{suffix}"
         expected_file = "docker/Dockerfile.ci" + (".candidate" if suffix else "")
         assert args[args.index("--file") + 1] == expected_file
+        assert ("--cache-from" in args) == ("--cache-to" in args) == (not suffix)
 
         steps = yaml.safe_load((directory / "l1-parity.yml").read_text())["steps"]
         steps.append({"mirror_hardwares": "a2b3_npu_1", "command": "pytest"})
@@ -71,8 +73,14 @@ def test_layered_recipe_keeps_source_out_of_dependency_stage() -> None:
     candidate = (docker / "Dockerfile.ci.candidate").read_text()
     deps, app = candidate.split("FROM cuda-deps AS cuda-ci")
     for line in original.splitlines():
-        if line.startswith(("FROM ", "ARG VLLM_WHEEL=")):
-            assert line in deps
+        if line.startswith("FROM "):
+            assert line.replace("FROM ", "ARG CUDA_BASE=") in deps
+            assert "FROM ${CUDA_BASE} AS cuda-deps" in deps
+    for recipe in (original, candidate):
+        assert "VLLM_WHEEL" not in recipe
+    assert "VLLM_GR_TARGET_DEVICE=cuda" in original
+    assert ".[dev,grpc]" in original
+    assert "-r requirements/cuda.txt" in deps
     for source in ("vllm_gr/", "benchmarks/open_one_rec/"):
         assert f"COPY {source}" not in deps
         assert f"COPY {source}" in app
@@ -93,7 +101,7 @@ def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (info / "METADATA").write_text(
         "Metadata-Version: 2.1\nName: vllm-gr\nVersion: 1\n"
         "Provides-Extra: dev\nProvides-Extra: grpc\n"
-        "Requires-Dist: vllm==0.36.0rc0\n"
+        "Requires-Dist: vllm==0.36.0\n"
         'Requires-Dist: pytest>=7; extra == "dev"\n'
         'Requires-Dist: grpcio<2; extra == "grpc"\n'
         'Requires-Dist: ignored; extra == "other"\n',
@@ -115,7 +123,7 @@ def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_wheel_checks_active_requirements(
     installed: Path, monkeypatch: pytest.MonkeyPatch, name: str, version: str | None
 ) -> None:
-    versions = {"vllm": "0.36.0rc0", "pytest": "8", "grpcio": "1.84"}
+    versions = {"vllm": "0.36.0", "pytest": "8", "grpcio": "1.84"}
 
     def lookup(package: str) -> str:
         if package not in versions:

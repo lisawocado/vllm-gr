@@ -15,7 +15,8 @@ import venv
 import zipfile
 from email.parser import BytesParser
 from pathlib import Path
-from typing import Protocol, cast
+from types import ModuleType, SimpleNamespace
+from typing import Any, Protocol, cast
 
 import pytest
 from packaging.requirements import Requirement
@@ -95,7 +96,7 @@ def _load_setup_module() -> _SetupModule:
                 "safetensors>=0.6.2",
                 "PyYAML>=6.0",
                 "numpy==2.2.6",
-                "vllm==0.36.0rc0",
+                "vllm==0.36.0",
                 "torch==2.14.0",
                 "torch-npu==2.14.0",
             },
@@ -233,7 +234,7 @@ def _assert_version(module: _SetupModule, expected: str) -> None:
 def test_release_version_by_device(version_source: _SetupModule, device: str) -> None:
     version_source._cached_device = device
     suffix = "" if device == "cuda" else f"+{device}"
-    _assert_version(version_source, f"0.36.0rc0{suffix}")
+    _assert_version(version_source, f"0.36.0{suffix}")
 
 
 @pytest.mark.parametrize(  # type: ignore[misc]
@@ -243,6 +244,7 @@ def test_release_version_by_device(version_source: _SetupModule, device: str) ->
         ("0.34.0", "0.36.0rc0"),
         ("0.36.0", "0.36.1"),
         ("0.36.0rc0", "0.36.0rc1"),
+        ("0.37.0rc0", "0.37.0rc1"),
     ],
 )
 def test_git_version_source(
@@ -256,23 +258,27 @@ def test_git_version_source(
         _assert_version(version_source, f"{release_tag}+npu")
 
     versions = []
-    for step in (1, 2):
+    # The vLLM pin moves from RC to final between consecutive GR builds.
+    for step, base in enumerate(("0.36.0rc0", version_source.VLLM_GR_BASE_VERSION), 1):
+        version_source.VLLM_GR_BASE_VERSION = base
         _git(root, "commit", "--allow-empty", "-qm", f"Development commit {step}")
         node = _git_output(root, "rev-parse", "--short=12", "HEAD").strip()
         distance = step if release_tag else step + 1
         expected = f"{next_release}.dev{distance}+g{node}.npu"
         _assert_version(version_source, expected)
         versions.append(Version(expected))
-    assert versions[0] < versions[1]
+    assert versions[0] < versions[1] < Version(next_release.partition("rc")[0])
+    if release_tag:
+        assert Version(release_tag) < versions[0]
     (root / ".gitignore").write_text("vllm_gr/_version.py\n*.log\n")
     _assert_version(version_source, expected.removesuffix(".npu") + ".dirty.npu")
 
 
 def test_repeated_version_generation_does_not_leak_override(version_source: _SetupModule) -> None:
     for device, expected in [
-        ("cpu", "0.36.0rc0+cpu"),
-        ("npu", "0.36.0rc0+npu"),
-        ("cuda", "0.36.0rc0"),
+        ("cpu", "0.36.0+cpu"),
+        ("npu", "0.36.0+npu"),
+        ("cuda", "0.36.0"),
     ]:
         version_source._cached_device = device
         _assert_version(version_source, expected)
@@ -357,7 +363,7 @@ def package_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     shutil.copytree(REPO_ROOT / "requirements", source / "requirements")
     (source / "vllm_gr").mkdir()
     (source / "vllm_gr" / "__init__.py").write_text("from ._version import __version__\n")
-    for name in ("vllm_gr/platforms/compat.py", "vllm_gr/platforms/ascend/environment.py"):
+    for name in ("vllm_gr/platforms/compat.py", "vllm_gr/platforms/npu/runtime.py"):
         target = source / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO_ROOT / name, target)
@@ -479,7 +485,7 @@ def test_sdist_wheel_metadata(
     if wheel_device == "mlu":
         assert direct["pandas"] == {"==2.3.3"}
     if wheel_device in {"cuda", "npu"}:
-        assert direct["vllm"] == {"==0.36.0rc0"}
+        assert direct["vllm"] == {"==0.36.0"}
     else:
         assert "vllm" not in direct
     if wheel_device == "npu":
@@ -768,3 +774,53 @@ def test_warn_deprecated_extra_install_emits_warning() -> None:
 
 
 pytestmark = pytest.mark.cpu_test
+
+
+# ---------------------------------------------------------------------------
+# Unset VLLM_GR_TARGET_DEVICE: detection contract and build isolation parity.
+# ---------------------------------------------------------------------------
+
+
+def _detect_with_torch_stub(gr_setup: Any, monkeypatch: pytest.MonkeyPatch, stub: Any) -> str:
+    monkeypatch.setattr(gr_setup, "_cached_device", None)
+    monkeypatch.delenv("VLLM_GR_TARGET_DEVICE", raising=False)
+    monkeypatch.delenv("READTHEDOCS", raising=False)
+    monkeypatch.setattr(gr_setup, "_sdist_version", lambda: None)
+    monkeypatch.setitem(sys.modules, "torch", stub)
+    return str(gr_setup.detect_target_device())
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_detect_target_device_warns_and_defaults_to_cuda_without_torch(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """PEP 517 build isolation has no torch: unset targets select cuda."""
+    gr_setup = _load_setup_module()
+    with caplog.at_level("WARNING", logger="vllm_gr.setup"):
+        assert _detect_with_torch_stub(gr_setup, monkeypatch, None) == "cuda"
+    assert any("VLLM_GR_TARGET_DEVICE is not set" in record.message for record in caplog.records)
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_detect_target_device_reports_cpu_for_cpu_only_torch(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A CPU-only host torch silently downgrades to a CPU wheel: warn + cpu."""
+    gr_setup = _load_setup_module()
+    cpu_only_torch = ModuleType("torch")
+    setattr(cpu_only_torch, "version", SimpleNamespace(cuda=None))
+    with caplog.at_level("WARNING", logger="vllm_gr.setup"):
+        assert _detect_with_torch_stub(gr_setup, monkeypatch, cpu_only_torch) == "cpu"
+    assert any("VLLM_GR_TARGET_DEVICE is not set" in record.message for record in caplog.records)
+
+
+@pytest.mark.l1  # type: ignore[misc]
+def test_detect_target_device_reports_cuda_for_cuda_torch(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    gr_setup = _load_setup_module()
+    cuda_torch = ModuleType("torch")
+    setattr(cuda_torch, "version", SimpleNamespace(cuda="12.4"))
+    with caplog.at_level("WARNING", logger="vllm_gr.setup"):
+        assert _detect_with_torch_stub(gr_setup, monkeypatch, cuda_torch) == "cuda"
+    assert any("VLLM_GR_TARGET_DEVICE is not set" in record.message for record in caplog.records)

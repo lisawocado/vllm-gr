@@ -9,6 +9,8 @@ from dataclasses import dataclass, field, fields, replace
 from enum import Enum
 from pathlib import Path
 
+import regex as re
+
 from vllm_gr.config.schema import ConfigFieldSpec
 
 CONSTRAINT_TABLE_FORMAT = "constraint_table_v1"
@@ -68,6 +70,25 @@ class UserKVConfig:
                 raise ValueError(f"gr.user_kv.{name} must be a positive integer")
 
 
+def parse_cached_prefill_spec(spec: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Expand ordered repeats of cached+query lengths into the native FIA signature."""
+    starts = [0]
+    lengths: list[int] = []
+    for group in spec.split(","):
+        match = re.fullmatch(r"([1-8])x([1-9][0-9]*)\+([1-9][0-9]*)", group.strip())
+        if not match:
+            raise ValueError("gr.npu_cached_prefill_specs expects countxcached+query groups")
+        count, cached, query = map(int, match.groups())
+        if cached % 128 or len(lengths) + count > 8:
+            raise ValueError(
+                "gr.npu_cached_prefill_specs requires full 128-token cached pages and at most 8 rows"
+            )
+        for _ in range(count):
+            starts.append(starts[-1] + query)
+            lengths.append(cached + query)
+    return tuple(starts), tuple(lengths)
+
+
 @dataclass(frozen=True, slots=True)
 class DeploymentOptions:
     """Settings serialized with the engine, including request/worker defaults."""
@@ -83,6 +104,7 @@ class DeploymentOptions:
     """Allowed prompt counts per Beam request across all backends, including eager mode."""
     prefill_kv_bound: int | None = None
     npu_bsnd_capture_specs: str = ""
+    npu_cached_prefill_specs: tuple[str, ...] = ()
     npu_stage_lm_head: bool = True
     head_slice: int | str = "auto"
     head_slice_min_rows: int = 1024
@@ -176,6 +198,16 @@ class DeploymentOptions:
             raise ValueError("gr.dense_prefill must be off, fa2 or cudnn")
         if not isinstance(self.npu_bsnd_capture_specs, str):
             raise ValueError("gr.npu_bsnd_capture_specs requires a string")
+        specs = self.npu_cached_prefill_specs
+        if (
+            not isinstance(specs, (tuple, list))
+            or len(specs) > 8
+            or not all(isinstance(spec, str) for spec in specs)
+        ):
+            raise ValueError("gr.npu_cached_prefill_specs requires a list of at most 8 strings")
+        for spec in specs:
+            parse_cached_prefill_spec(spec)
+        object.__setattr__(self, "npu_cached_prefill_specs", tuple(specs))
         if self.prefix_calibration_path is not None and not isinstance(
             self.prefix_calibration_path, str
         ):
@@ -241,7 +273,6 @@ class ConstraintBackendKind(str, Enum):
     PLATFORM = "platform"
     CPU = "cpu"
     CUDA = "cuda"
-    NPU = "npu"
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,13 +369,6 @@ class ConstraintConfig:
     table: ConstraintTableSpec | None = None
 
 
-class NPUDecodeExecution(str, Enum):
-    """Execution mode for the NPU incremental beam decode branch."""
-
-    CASCADE = "cascade"
-    XLLM = "xllm"
-
-
 @dataclass(frozen=True)
 class GRConfig:
     """Validated vLLM-GR configuration reconstructed in each process."""
@@ -401,18 +425,6 @@ class GRConfig:
         },
     )
     """Maximum Beam decode steps, excluding the SID begin and end tokens."""
-    # None = unset: the runtime picks per-platform defaults (xllm on NPU when
-    # the operator library is present, cascade otherwise and on CUDA).
-    npu_decode_execution: NPUDecodeExecution | None = field(
-        default=None,
-        metadata={
-            "gr": ConfigFieldSpec(
-                "validate_npu_decode_execution",
-                canonical_path=("gr", "npu_decode_execution"),
-            )
-        },
-    )
-    """NPU decode mode; None leaves platform selection to the runtime."""
     npu_xllm_beam_decision: bool = field(
         default=True,
         metadata={
@@ -425,9 +437,7 @@ class GRConfig:
     """Enable xLLM's fixed-width Beam decision and grouped suffix KV reorder."""
 
     # None = unset (the Driver applies platform defaults).  True moves the beam
-    # decision (beam_search_group / beam_search_rec_final_select +
-    # select_unshared_kv) into the V1 stage runner, which owns the result.
-    # CUDA beam deployments default to True; NPU requires xllm execution.
+    # decision into the platform's stage runner, which owns the result.
     # Explicit False is preserved; it does not enable a legacy frontend path.
     beam_worker_decision: bool | None = field(
         default=None,
@@ -625,7 +635,6 @@ class GRConfig:
         return (
             self.constraint is not None
             or self.attention_backend is not None
-            or self.npu_decode_execution is not None
             or self.beam_worker_decision is not None
             or self.beam_sid_stage_vocab
             or self.user_kv.enabled
@@ -712,8 +721,8 @@ def resolve_candidate_width(config: GRConfig) -> int:
     return candidate_width
 
 
-def resolve_constraint_backend(config: GRConfig, device_type: str) -> GRConfig:
-    """Bind AUTO to the driver device before publishing the worker payload."""
+def resolve_constraint_backend(config: GRConfig, canonical_backend: str) -> GRConfig:
+    """Bind AUTO to the selected platform's backend before publishing the worker payload."""
     constraint = config.constraint
     if (
         constraint is None
@@ -721,9 +730,9 @@ def resolve_constraint_backend(config: GRConfig, device_type: str) -> GRConfig:
         or constraint.table.backend is not ConstraintBackendKind.AUTO
     ):
         return config
-    backend = ConstraintBackendKind(device_type)
+    backend = ConstraintBackendKind(canonical_backend)
     if backend is ConstraintBackendKind.AUTO:
-        raise ValueError("auto requires a concrete platform device type")
+        raise ValueError("auto requires a concrete constraint backend")
     return replace(
         config, constraint=replace(constraint, table=replace(constraint.table, backend=backend))
     )

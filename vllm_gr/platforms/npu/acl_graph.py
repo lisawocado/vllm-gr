@@ -4,12 +4,18 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import torch
 
+from vllm_gr.config.models import (
+    CONSTRAINT_TABLE_MAX_DECODE_STEPS,
+    parse_cached_prefill_spec,
+    runtime_constraint_table,
+)
 from vllm_gr.v1.worker.tensor_binding import graph_tensor_binding
 
 from .attention import (
@@ -23,7 +29,10 @@ from .beam_state import PackedSuffixKV
 if TYPE_CHECKING:
     from vllm.v1.kv_cache_interface import KVCacheLayerConfig
 
+    from .kv_cache import PagedKVCache
     from .piecewise_graph import BeamPiecewiseDescriptor
+
+logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -70,7 +79,7 @@ class PrefillGraph:
     ids: torch.Tensor
     positions: torch.Tensor
     slots: torch.Tensor
-    scratch_slots: torch.Tensor
+    scratch_slots: torch.Tensor | None
     block_table: torch.Tensor
     max_kvlen: int
     graph: object = None
@@ -81,6 +90,7 @@ class PrefillGraph:
     workspaces: dict = field(default_factory=dict)
     lses: dict = field(default_factory=dict)
     shared_workspaces: list[torch.Tensor] | None = None
+    zero_cache: PagedKVCache | None = field(default=None, repr=False)
     _last_update_signature: tuple[Any, ...] | None = field(default=None, init=False, repr=False)
 
     @property
@@ -217,7 +227,7 @@ def super_kernel_scope(enabled):
 class AscendGraphManager:
     """Startup capture, runtime replay-only, with exact Beam geometry."""
 
-    def __init__(self, runner, gr, options):
+    def __init__(self, runner, gr, options, *, constrained=False):
         self.runner = runner
         self.device = runner.device
         self.gr = gr
@@ -264,15 +274,34 @@ class AscendGraphManager:
             self.buckets = ()
             self.bsnd_specs = ()
         self.cols = (max_context + 127) // 128
-        # ScatterPaKvCache requires unique, nonnegative slots. Extra pages
-        # are private to graph padding and never visible to the scheduler.
-        self.extra_blocks = (max(self.buckets) + 127) // 128 + self.max_batch if self.buckets else 0
+        self.cached_specs = self._cached_prefill_shapes(config)
+        # Native ScatterPaKvCache needs a unique, nonnegative slot per row.
+        # With masked writes only one private, read-only page is needed for FIA.
+        reason = self._zero_page_fallback(config, constrained)
+        self.use_zero_page = reason is None
+        if self.use_zero_page:
+            self.extra_blocks = 1
+        else:
+            self.extra_blocks = (
+                (max(self.buckets) + 127) // 128 + self.max_batch if self.buckets else 0
+            )
+            for _, lengths in self.cached_specs:
+                # Dummy prefixes must also fit when profiling with zero real pages.
+                self.extra_blocks = max(self.extra_blocks, sum((n + 127) // 128 for n in lengths))
+        logger.info(
+            "Ascend Prefill KV padding policy=%s extra_blocks=%d%s",
+            "zero_page" if self.use_zero_page else ("scratch" if self.buckets else "none"),
+            self.extra_blocks,
+            f" reason={reason}" if reason else "",
+        )
         self.decode = {}
         self.prefill = {}
         self.pool = None
         self.capture_stream = None
         self.update_stream = None
         self.replays = {"decode": 0, "TND": 0, "BSND": 0}
+        if self.cached_specs:
+            self.replays["BNSD"] = 0
         self.last_prefill_replay: tuple[str, int] | None = None
         if self.piecewise_shape is not None:
             self.replays["piecewise_decode"] = 0
@@ -282,6 +311,108 @@ class AscendGraphManager:
         self._task_update_error = None
         self._static_kernel_initialized = False
         self._profile_cache_restore: ExitStack | None = None
+
+    def _cached_prefill_shapes(self, config):
+        specs = self.gr.deployment.npu_cached_prefill_specs
+        if (
+            not specs
+            or not self.buckets
+            or not config.cache_config.enable_prefix_caching
+            or config.model_config.dtype != torch.bfloat16
+        ):
+            return ()
+        scheduler = config.scheduler_config
+        budget = scheduler.max_num_batched_tokens
+        scheduled = getattr(scheduler, "max_num_scheduled_tokens", None)
+        if scheduled is not None:
+            budget = min(budget, scheduled)
+        # Match Beam admission. The KV bound applies only to Prefill.
+        table = runtime_constraint_table(self.gr)
+        generation = CONSTRAINT_TABLE_MAX_DECODE_STEPS if table is not None and table.enabled else 1
+        prompt_limit = min(self.max_kvlen, config.model_config.max_model_len - generation)
+        shapes = set()
+        for spec in specs:
+            starts, lengths = parse_cached_prefill_spec(spec)
+            if (
+                len(lengths) not in self.batch_sizes
+                or max(lengths) > prompt_limit
+                or starts[-1] > budget
+            ):
+                continue
+            bucket = next((b for b in self.buckets if b >= starts[-1]), None)
+            # Keep existing TND hits and genuine capacity misses unchanged.
+            if bucket is not None and lengths[-1] + bucket - starts[-1] > self.max_kvlen:
+                shapes.add((starts, lengths))
+        return tuple(sorted(shapes, reverse=True))
+
+    def _zero_page_fallback(self, config, constrained: bool) -> str | None:
+        """Explain the first incompatible condition before profiling any bucket."""
+        if not self.buckets:
+            return "Prefill graphs disabled"
+        if not constrained:
+            return "unconstrained Beam Search"
+        if self.bsnd_specs:
+            return "BSND capture enabled"
+        # Inspect resolved buckets, including small cache-hit buckets and clamped sizes.
+        for n in self.buckets:
+            if n % 8 or not 8 <= n <= 81920:
+                return (
+                    f"TND bucket={n} must be a multiple of 8 in [8, 81920] "
+                    f"(gr.prefill_kv_bound={self.gr.deployment.prefill_kv_bound})"
+                )
+
+        from vllm import envs
+
+        from vllm_gr.engine.startup import building_offline_llm
+
+        from .soc import is_a2_soc
+
+        if not building_offline_llm() or envs.VLLM_ENABLE_V1_MULTIPROCESSING:
+            return "requires in-process offline execution"
+        if self.device.type != "npu" or not self.gr.beam_graph_active:
+            return "requires NPU Beam graphs"
+        if self.gr.user_kv.enabled or getattr(config, "kv_transfer_config", None) is not None:
+            return "user KV or KV transfer enabled"
+        if (
+            self.gr.deployment.prefix_policy != "off"
+            or config.cache_config.enable_prefix_caching is not False
+        ):
+            return "prefix caching enabled"
+        if self.options.get("enable_super_kernel") or self.options.get("enable_static_kernel"):
+            return "super or static kernel enabled"
+        if (
+            config.cache_config.cache_dtype not in ("auto", "bfloat16")
+            or config.cache_config.block_size != 128
+        ):
+            return "requires BF16 KV with 128-token pages"
+        if config.scheduler_config.enable_chunked_prefill is not False:
+            return "chunked Prefill enabled"
+        parallel = config.parallel_config
+        if (
+            parallel.distributed_executor_backend != "uni"
+            or parallel.world_size != 1
+            or parallel.data_parallel_size != 1
+        ):
+            return "requires single-rank uni executor"
+        if config.lora_config is not None or config.speculative_config is not None:
+            return "LoRA or speculative decoding enabled"
+        if (
+            config.model_config.dtype != torch.bfloat16
+            or config.model_config.quantization is not None
+        ):
+            return "requires unquantized BF16 weights"
+        hf = config.model_config.hf_text_config
+        if (
+            getattr(hf, "model_type", None) != "qwen3"
+            or getattr(hf, "hidden_size", None) != 2048
+            or getattr(hf, "num_attention_heads", None) != 16
+            or getattr(hf, "num_key_value_heads", None) != 8
+            or getattr(hf, "head_dim", None) != 128
+        ):
+            return "unsupported Qwen3 geometry"
+        if not is_a2_soc(torch.npu.get_soc_version()):
+            return "requires Ascend A2"
+        return None
 
     def _piecewise_shape(self, config):
         compilation = getattr(config, "compilation_config", None)
@@ -320,12 +451,14 @@ class AscendGraphManager:
             "decode_shapes": self.decode_shapes,
             "piecewise_shape": self.piecewise_shape,
             "bsnd_specs": self.bsnd_specs,
+            "cached_prefill_specs": self.cached_specs,
             "tnd_buckets": self.buckets,
             "max_batch": self.max_batch,
             "max_kvlen": self.max_kvlen,
             "steps": self.steps,
             "cols": self.cols,
             "extra_blocks": self.extra_blocks,
+            **({"kv_zero_page": True} if self.use_zero_page else {}),
             "options": self.options,
         }
 
@@ -419,6 +552,8 @@ class AscendGraphManager:
             self._capture_prefill(
                 "TND", total, min(total, self.max_batch), shared_workspaces=shared_workspaces
             )
+        for starts, lengths in self.cached_specs:
+            self._capture_cached_prefill(starts, lengths)
 
     def _capture_piecewise_decode(self):
         if self.piecewise_shape is None:
@@ -457,11 +592,11 @@ class AscendGraphManager:
         assert self.capture_stream is not None
 
         def forward():
-            # Run the same optimized FX fragments for warmup and FULL capture.
-            # No piecewise descriptor: the outer ACL graph owns replay, while
-            # the compiler can still fuse QKV split, Q/K RMSNorm and RoPE.
+            # Use optimized FX fragments for warmup and FULL capture, except
+            # for BNSD which must preserve the eager fallback's model path.
+            compiled = not (isinstance(entry, PrefillGraph) and entry.layout == "BNSD")
             return self.runner._forward_hidden(
-                entry.ids, entry.positions, metadata, use_compiled=True
+                entry.ids, entry.positions, metadata, use_compiled=compiled
             )
 
         serving = torch.npu.current_stream()
@@ -560,10 +695,17 @@ class AscendGraphManager:
 
     def _capture_prefill(self, layout, total, batch, *, shared_workspaces=None):
         cache = self.runner.kv_cache
-        scratch_base = cache.num_blocks * cache.block_size
-        scratch_slots = torch.arange(
-            scratch_base, scratch_base + total, dtype=torch.int32, device=self.device
-        )
+        if self.use_zero_page:
+            if layout != "TND" or self.extra_blocks != 1 or cache.block_size != 128:
+                raise RuntimeError("Invalid protected TND page layout")
+            slots = torch.full((total,), -1, dtype=torch.int32, device=self.device)
+            scratch_slots = None
+        else:
+            scratch_base = cache.num_blocks * cache.block_size
+            scratch_slots = torch.arange(
+                scratch_base, scratch_base + total, dtype=torch.int32, device=self.device
+            )
+            slots = scratch_slots.clone()
         table = torch.zeros((self.max_batch, self.cols), dtype=torch.int32, device=self.device)
         entry = PrefillGraph(
             layout,
@@ -571,7 +713,7 @@ class AscendGraphManager:
             batch,
             torch.zeros(total, dtype=torch.long, device=self.device),
             torch.zeros(total, dtype=torch.long, device=self.device),
-            scratch_slots.clone(),
+            slots,
             scratch_slots,
             table,
             self.max_kvlen,
@@ -581,7 +723,12 @@ class AscendGraphManager:
         starts = [0]
         for length in lengths:
             starts.append(starts[-1] + length)
-        if layout == "TND":
+        if self.use_zero_page:
+            # Bind the exact owner, including the zero-block profiling cache.
+            # PagedKVCache zero-initializes the extra page outside scheduler ownership.
+            entry.zero_cache = cache
+            table.fill_(cache.num_blocks)
+        elif layout == "TND":
             # Dummy reads are confined to graph-owned scratch pages.
             page = cache.num_blocks
             dummy_slots: list[int] = []
@@ -605,6 +752,44 @@ class AscendGraphManager:
         self._capture(entry, metadata)
         if layout == "BSND":
             entry.compact = torch.empty_like(entry.output)
+
+    def _capture_cached_prefill(self, starts, lengths):
+        cache = self.runner.kv_cache
+        block = cache.block_size
+        page = cache.num_blocks
+        batch, total = len(lengths), starts[-1]
+        cols = (max(lengths) + block - 1) // block
+        table = torch.zeros((batch, cols), dtype=torch.int32, device=self.device)
+        slots: list[int] = []
+        positions: list[int] = []
+        for i, length in enumerate(lengths):
+            cached = length - (starts[i + 1] - starts[i])
+            pages = (length + block - 1) // block
+            table[i, :pages].copy_(
+                torch.arange(page, page + pages, dtype=torch.int32, device=self.device)
+            )
+            positions.extend(range(cached, length))
+            slots.extend(range(page * block + cached, page * block + length))
+            page += pages
+        mapping = torch.tensor(slots, dtype=torch.int32, device=self.device)
+        entry = PrefillGraph(
+            "BNSD",
+            total,
+            batch,
+            torch.zeros(total, dtype=torch.long, device=self.device),
+            torch.tensor(positions, dtype=torch.long, device=self.device),
+            mapping,
+            mapping,
+            table,
+            self.max_kvlen,
+        )
+        # No graph_prefill override: capture the same per-request paged FIA
+        # calls as BF16 eager, without padding the projection or final row.
+        metadata = AscendMetadataBuilder.build_native(
+            starts, lengths, table, mapping, self.runner._mask()
+        )
+        self.prefill[("BNSD", starts, lengths)] = entry
+        self._capture(entry, metadata)
 
     @torch.inference_mode()
     def replay(
@@ -706,17 +891,34 @@ class AscendGraphManager:
                 continue
             cache = self.runner.kv_cache
             block_size = cache.block_size
+            protected = entry.zero_cache is not None
+            if protected and (
+                entry.zero_cache is not cache
+                or not metadata.fresh_disjoint
+                or user_kv_prefill_tokens is not None
+                or counts != list(metadata.seq_lens)
+                or starts[0] != 0
+                or starts[-1] != total
+                or metadata.slot_mapping.shape != (total,)
+                or metadata.slot_mapping.dtype != torch.int32
+                or metadata.block_table.shape[0] != batch
+            ):
+                continue
             if total < bucket:
                 entry.ids[total:].zero_()
                 entry.positions[total:].zero_()
-                # Route padding before the page boundary to unused scratch slots.
-                # Start the remaining writes at the first appended scratch page.
-                page_boundary = min(bucket, total + (-metadata.seq_lens[-1] % block_size))
-                new_slots = bucket - page_boundary
-                entry.slots[total:page_boundary].copy_(
-                    entry.scratch_slots[new_slots : bucket - total]
-                )
-                entry.slots[page_boundary:].copy_(entry.scratch_slots[:new_slots])
+                if entry.scratch_slots is None:
+                    # Clear stale real slots even when FIA reuses its last task signature.
+                    entry.slots[total:].fill_(-1)
+                else:
+                    # Route padding before the page boundary to unused scratch slots.
+                    # Start the remaining writes at the first appended scratch page.
+                    page_boundary = min(bucket, total + (-metadata.seq_lens[-1] % block_size))
+                    new_slots = bucket - page_boundary
+                    entry.slots[total:page_boundary].copy_(
+                        entry.scratch_slots[new_slots : bucket - total]
+                    )
+                    entry.slots[page_boundary:].copy_(entry.scratch_slots[:new_slots])
             entry.ids[:total].copy_(ids)
             entry.positions[:total].copy_(positions)
             entry.slots[:total].copy_(metadata.slot_mapping)
@@ -727,7 +929,11 @@ class AscendGraphManager:
                 table[:, cols:].zero_()
             old_pages = (metadata.seq_lens[-1] + block_size - 1) // block_size
             new_pages = (kv_lens[-1] + block_size - 1) // block_size
-            if new_pages > old_pages:
+            if protected and new_pages > old_pages:
+                # Only newly appended logical pages alias the read-only page.
+                # Leave the live partial page and right-down causal mask intact.
+                table[-1, old_pages:new_pages].fill_(cache.num_blocks)
+            elif new_pages > old_pages:
                 table[-1, old_pages:new_pages].copy_(
                     torch.arange(
                         cache.num_blocks,
@@ -746,6 +952,25 @@ class AscendGraphManager:
             self.replays["TND"] += 1
             self.last_prefill_replay = ("TND", bucket)
             return entry.output[:total]
+        if user_kv_prefill_tokens is None:
+            entry = self.prefill.get(("BNSD", tuple(starts), tuple(metadata.seq_lens)))
+            if (
+                entry is not None
+                and entry.ready
+                and metadata.causal_mask is self.runner._mask()
+                and metadata.block_table.shape == entry.block_table.shape
+                and ids.shape == entry.ids.shape
+                and positions.shape == entry.positions.shape
+                and metadata.slot_mapping.shape == entry.slots.shape
+            ):
+                entry.ids.copy_(ids)
+                entry.positions.copy_(positions)
+                entry.slots.copy_(metadata.slot_mapping)
+                entry.block_table.copy_(metadata.block_table)
+                entry.graph.replay()
+                self.replays["BNSD"] += 1
+                self.last_prefill_replay = ("BNSD", total)
+                return entry.output
         self.misses += 1
         return None
 
@@ -761,6 +986,7 @@ class AscendGraphManager:
             return entry.output
         entry.ids.zero_()
         entry.positions.zero_()
+        assert entry.scratch_slots is not None
         entry.slots.copy_(entry.scratch_slots)
         offset = 0
         for i, length in enumerate(counts):
@@ -795,7 +1021,11 @@ class AscendGraphManager:
         piecewise_shape = (
             self.piecewise_shape if self.piecewise is not None and self.piecewise.ready else None
         )
-        prefill_shapes = sorted(shape for shape, entry in self.prefill.items() if entry.ready)
+        prefill_shapes = sorted(
+            ("BNSD", entry.capacity, entry.batch) if shape[0] == "BNSD" else shape
+            for shape, entry in self.prefill.items()
+            if entry.ready
+        )
         status = {
             "mode": "acl_graph" if decode_shapes or prefill_shapes or piecewise_shape else "eager",
             "decode_shapes": decode_shapes,
@@ -803,6 +1033,11 @@ class AscendGraphManager:
             "fallbacks": self.decode_fallbacks,
             "decode_mode": "xllm",
             "prefill_shapes": prefill_shapes,
+            "cached_prefill_shapes": sorted(
+                (starts, lengths)
+                for (layout, starts, lengths), entry in self.prefill.items()
+                if layout == "BNSD" and entry.ready
+            ),
             "gr_prefill_captures": sorted(tnd_bounds),
             "gr_prefill_kv_bounds": {
                 f"{bucket}:{batch}": bound for (bucket, batch), bound in tnd_bounds.items()
