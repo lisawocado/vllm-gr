@@ -49,12 +49,12 @@ width and returned candidates.
 To keep SIDs out of the results, add `excluded_sids` to `vllm_xargs` with one
 list per prompt, also for a single prompt. Each SID is three global token IDs.
 The server needs CUDA, a constraint table and `gr.enable_sid_exclusions: true`;
-otherwise the request is refused with a 400. gRPC requests cannot carry the
-field. A top-level `excluded_sids` or `sid_exclusions`, a near-miss key in
-`vllm_xargs` such as `exclude_sids`, or an `extra_body` object holding one gets
-a 400 instead of being ignored. A Beam completion also refuses any other
-`vllm_xargs` key it does not read with a 400 that names the key, so a
-misspelled key is never silently ignored.
+otherwise the request is refused with a 400.
+
+GR Beam completions return HTTP 400 for a top-level `excluded_sids` or
+`sid_exclusions`, a misspelling such as `exclude_sids` in `vllm_xargs`, or
+an `extra_body` object containing one of these fields. They also reject
+unknown `vllm_xargs` keys by name. Non-Beam completions still pass them through.
 
 ```bash
 curl --fail-with-body http://127.0.0.1:8000/v1/completions \
@@ -169,8 +169,7 @@ choices by HTTP `n`:
 it is the Beam search width, and even `result_width` is only an upper bound.
 When counts can vary and input attribution is required, send one prompt per
 HTTP request and retain its application ID, or use the
-[gRPC request identities and results](grpc.md), which do not carry
-`excluded_sids`.
+[gRPC request identities and results](grpc.md).
 
 ## Model prompt templates
 
