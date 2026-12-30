@@ -1398,11 +1398,6 @@ def test_runner_excludes_sids_at_step_two(monkeypatch, graph, widths, factors):
     worker = catalog_worker(_EXCLUSION_BASE, graph=graph, capture=graph)
     calls: list[str] = []
     replays: list[int] = []
-    # The catalog check sees each session's lists once, and a session without lists never.
-    checked: list[list[int]] = []
-    current_backend(worker.constraint_backend).absent_sids = SimpleNamespace(
-        check=lambda lists: checked.append([root for root, sids in lists if sids is not None])
-    )
 
     def recorder(name, original):
         def record(*args, **kwargs):
@@ -1430,6 +1425,11 @@ def test_runner_excludes_sids_at_step_two(monkeypatch, graph, widths, factors):
         ((1, 0), (_SECOND, _FIRST), masked),
         # A reused adapter keeps nothing from the excluding sessions.
         ((0, 0), (None, None), unmasked),
+    )
+    # The catalog check sees each session's lists once, and a session without lists never.
+    checked: list[list[int]] = []
+    current_backend(worker.constraint_backend).absent_sids = SimpleNamespace(
+        check=lambda lists: checked.append([root for root, sids in lists if sids is not None])
     )
     results = []
     for roots, excludes, expected_calls in sessions:
