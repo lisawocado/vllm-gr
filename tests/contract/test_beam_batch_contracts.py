@@ -753,7 +753,7 @@ _MALFORMED_SIDS = {
     "masked_subclass": np.ma.masked_less(np.array([[0, 0, -1]], np.int32), 0),
     "dtype": _sids(dtype=np.int64),
     "non_contiguous": np.asfortranarray(_sids()),
-    "too_many": np.zeros((MAX_EXCLUDED_SIDS_PER_PROMPT + 1, 3), dtype=np.int32),
+    "too_many": _sids(MAX_EXCLUDED_SIDS_PER_PROMPT + 1),
     "unsorted": _sids(5)[::-1].copy(),
 }
 
