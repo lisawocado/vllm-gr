@@ -29,18 +29,19 @@ import shlex, sys
 from pathlib import Path
 from benchmarks.minionerec import upstream as u
 workdir, c = Path(sys.argv[1]), sys.argv[2]
+ckpt = u.checkpoint_dir(workdir / "hf", c)
+# evaluate.py builds a different constraint tree when the checkpoint path has these.
+if any(name in str(ckpt).lower() for name in ("llama", "gpt2")):
+    print("WORKDIR must not contain llama or gpt2", file=sys.stderr)
+    sys.exit(2)
 for k, v in zip(
     "URL COMMIT HF_REPO HF_REVISION CKPT INFO TEST_CSV".split(),
     (u.MINIONEREC_URL, u.MINIONEREC_COMMIT, u.HF_REPO, u.HF_REVISION,
-     u.checkpoint_dir(workdir / "hf", c), u.info_path(Path("."), c), u.eval_csv_path(Path("."), c)),
+     ckpt, u.info_path(Path("."), c), u.eval_csv_path(Path("."), c)),
 ):
     print(f"{k}={shlex.quote(str(v))}")
 ' "${WORKDIR}" "${CATEGORY}")"
 eval "${pins}"
-# evaluate.py builds a different constraint tree when the checkpoint path has these.
-case "${CKPT,,}" in
-  *llama* | *gpt2*) echo "WORKDIR must not contain llama or gpt2" >&2; exit 2 ;;
-esac
 
 # Wall clock in seconds, and seconds since a reading of it.
 now() { python -c 'import time; print(time.time())'; }
