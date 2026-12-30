@@ -1553,6 +1553,19 @@ def test_no_exclusions_do_not_read_the_vocabulary() -> None:
 
 
 @pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize("online", [False, True])  # type: ignore[misc]
+def test_preparation_copies_caller_owned_canonical_sids(online: bool) -> None:
+    engine = _make_engine()
+    engine.vllm_config.model_config.get_vocab_size = lambda: 8
+    engine.vllm_config.additional_config["vllm_gr_limits"]["supports_sid_exclusions"] = True
+    rows = np.array([[1, 2, 3]], dtype=np.int32)
+    request = _prepare_with_exclusions(engine, _TWO_PROMPTS, online, excluded_sids=(rows, None))
+    rows[0, 0] = 9
+    first = request.items[0].excluded_sids
+    assert first is not None and first.tolist() == [[1, 2, 3]]
+
+
+@pytest.mark.l1  # type: ignore[misc]
 @pytest.mark.parametrize(  # type: ignore[misc]
     "value,message",
     [
