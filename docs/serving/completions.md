@@ -47,7 +47,9 @@ capacity, dynamic width schedules, and the relationship between request
 width and returned candidates.
 
 To keep SIDs out of the results, add `excluded_sids` to `vllm_xargs` with one
-list of three-token SIDs per prompt, also for a single prompt.
+list of three-token SIDs per prompt, even for a single prompt.
+Both table and unconstrained modes support exclusions on CUDA. A non-empty
+list requires `gr.enable_sid_exclusions: true` or the server returns HTTP 400.
 
 ```bash
 curl --fail-with-body http://127.0.0.1:8000/v1/completions \
@@ -162,8 +164,7 @@ choices by HTTP `n`:
 it is the Beam search width, and even `result_width` is only an upper bound.
 When counts can vary and input attribution is required, send one prompt per
 HTTP request and retain its application ID, or use the
-[gRPC request identities and results](grpc.md), which do not carry
-`excluded_sids`.
+[gRPC request identities and results](grpc.md).
 
 ## Model prompt templates
 
