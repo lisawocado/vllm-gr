@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from types import MethodType, SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -638,6 +638,89 @@ def _rows(entries: list[Any]) -> list[Any]:
     for entry in entries:
         assert entry is None or (entry.dtype == np.int32 and entry.flags.c_contiguous)
     return [None if entry is None else entry.tolist() for entry in entries]
+
+
+@pytest.mark.l1  # type: ignore[misc]
+@pytest.mark.parametrize(  # type: ignore[misc]
+    "fallback", [False, True], ids=["batched", "per-prompt"]
+)
+def test_http_exclusions_normalized_once_per_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+    make_serving: Callable[..., _BatchSelf],
+    make_request: Callable[..., Any],
+    fallback: bool,
+) -> None:
+    """Follow both HTTP routes through request preparation, stopping before submission."""
+    from vllm.entrypoints.serve.utils.api_utils import get_max_tokens
+
+    import vllm_gr.entrypoints.beam_search as beam
+    from tests.helpers.beam_requests import make_multi_batch_request
+    from vllm_gr.entrypoints.beam_search import input_processor
+    from vllm_gr.entrypoints.openai import serving_engine
+    from vllm_gr.entrypoints.openai.beam_search_patch import beam_search_dispatch
+
+    serving = make_serving(
+        engine_inputs=["a", "b"],
+        prompt_lengths={"a": 10, "b": 10},
+        max_num_seqs=1 if fallback else 2,
+        input_processor=SimpleNamespace(tokenizer=object()),
+    )
+    engine = serving.engine_client
+    config = engine.vllm_config
+    config.scheduler_config.async_scheduling = True
+    serving.model_config.get_vocab_size = lambda: 100
+    config.model_config = serving.model_config
+    config.additional_config["vllm_gr"] = {
+        "gr": {"beam_width": [4] * 3, "candidate_width": [4] * 3, "constraint_mode": "none"}
+    }
+    engine.get_supported_tasks = AsyncMock(return_value=("generate",))
+    engine.input_processor = Mock()
+    engine.input_processor.process_inputs.side_effect = [
+        item.request for item in make_multi_batch_request().items
+    ]
+    values = [[_OTHER, _SID, _SID], [_OTHER]]
+    normalized: list[np.ndarray | None] = []
+    batches: list[Any] = []
+    normalize = input_processor.normalize_excluded_sids
+
+    def track(value: Any, **kwargs: Any) -> np.ndarray | None:
+        assert isinstance(value, list), "only the original HTTP lists need normalization"
+        rows = normalize(value, **kwargs)
+        normalized.append(rows)
+        return rows
+
+    async def prepare(client: Any, call: Any) -> list[Any]:
+        batch = await client.prepare_request(call)
+        batches.append(batch.items)
+        return [SimpleNamespace(prompt=None) for _ in batch.items]
+
+    async def split(self: Any, request: Any, raw_request: Any) -> str:
+        params = request.to_beam_search_params(request.max_tokens, {})
+        for prompt in request.prompt:
+            async for _ in self.beam_search(prompt, request.request_id, params):
+                pass
+        return "per-prompt response"
+
+    monkeypatch.setattr(input_processor, "normalize_excluded_sids", track)
+    monkeypatch.setattr(patch_module, "get_max_tokens", get_max_tokens)
+    monkeypatch.setattr(patch_module, "_original_create_completion", split)
+    monkeypatch.setattr(serving, "beam_search", MethodType(beam_search_dispatch, serving))
+    monkeypatch.setattr(serving_engine, "schedule_frontend_gc_freeze", lambda: None)
+    monkeypatch.setattr(beam, "run_beam_search_async", prepare)
+    request = make_request(
+        prompt=["a", "b"],
+        n=4,
+        max_tokens=3,
+        vllm_xargs={"excluded_sids": values, "trie_ids": [1, 0]},
+    )
+    asyncio.run(create_completion_batch_dispatch(serving, request))
+    assert [len(batch) for batch in batches] == ([1, 1] if fallback else [2])
+    inputs = engine.input_processor.process_inputs.call_args_list
+    assert [call.args[1] for call in inputs] == request.prompt
+    items = [item for batch in batches for item in batch]
+    assert [item.trie_id for item in items] == [1, 0]
+    assert _rows(normalized) == [[_SID, _OTHER], [_OTHER]]
+    assert all(item.excluded_sids is rows for item, rows in zip(items, normalized, strict=True))
 
 
 @pytest.mark.l1  # type: ignore[misc]
