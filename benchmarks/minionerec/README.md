@@ -287,7 +287,10 @@ than the margin: the lower 95% bounds of the HR@10 and NDCG@10 differences must 
 above `-margin` (0.5 points). Otherwise the report says "not shown".
 It is `null`, "not evaluated" with the reason, for a partial test split, a row with fewer
 than 10 beams, or a beam score that is NaN or infinite, on either side. A file without
-`scores`, like `evaluate.py`'s, has nothing to check there. It is also `null` when a file
+`scores`, like `evaluate.py`'s, has nothing to check there. If any of the first 10
+reference predictions in a paired row is empty after cleaning, the report keeps
+the metrics but withholds the verdict. An empty prediction can replace a reference
+hit and make the candidate look better. The verdict is also `null` when a file
 without `row` labels, again like `evaluate.py`'s, does not hold the pinned split's histories
 and targets in order (a SHA-256 in `upstream.py`): users can share a target, so matching
 targets do not show that two rows are the same user's. If no row on one side reaches 10

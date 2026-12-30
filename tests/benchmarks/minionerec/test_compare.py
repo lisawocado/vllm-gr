@@ -308,6 +308,31 @@ def test_nonfinite_scores_get_metrics_but_no_verdict(side: int, bad: float) -> N
     assert report.items() <= finite.items()
 
 
+def test_empty_reference_prediction_cannot_turn_a_loss_into_a_pass() -> None:
+    c, r = sides(set(), {7})
+    catalog = CATALOG | set(filler())
+    before = compare(c, r, catalog=catalog, category=CAT, user_ids=USERS)
+    assert before["noninferior_at_10"] is False
+
+    r[7]["predict"][0] = ""
+    report = compare(c, r, catalog=catalog, category=CAT, user_ids=USERS)
+    assert report["reference"]["min_beams"] == 50
+    assert report["reference"]["invalid_sids_all"] == 1
+    assert report["diff"]["HR@10"]["mean"] == 0.0
+    assert report["noninferior_at_10"] is None
+    assert report["not_evaluated"] == ["empty SID in reference top 10"]
+
+
+def test_empty_reference_prediction_uses_cleaned_top_ten_only() -> None:
+    c, r = sides(set(), set())
+    r[7]["predict"][10] = ""
+    assert compare(c, r, catalog=CATALOG, category=CAT, user_ids=USERS)["noninferior_at_10"] is True
+    r[7]["predict"][9] = '"  "\n'
+    report = compare(c, r, catalog=CATALOG, category=CAT, user_ids=USERS)
+    assert report["noninferior_at_10"] is None
+    assert render_markdown(report).endswith(": not evaluated (empty SID in reference top 10)\n")
+
+
 def test_missing_reference_beams_get_metrics_but_no_verdict() -> None:
     c, r = sides(set(), set(range(1, 200)))
     r[1:] = [{**row, "predict": []} for row in r[1:]]
