@@ -1,7 +1,8 @@
 # MiniOneRec accuracy recipe
 
-Runs the public MiniOneRec Office and Industrial checkpoints on vLLM-GR's Constraint Table
-path, over both Amazon test splits.
+This folder measures HR@K and NDCG@K of the public MiniOneRec Office and
+Industrial checkpoints on vLLM-GR's Constraint Table path, and compares them with
+MiniOneRec's own `evaluate.py` on the same rows.
 
 ## Requirements
 
@@ -142,3 +143,62 @@ not observed`, or `graphs, replay observed`; `graph_replay.replay_observed` says
 as true or false. Replay counts as observed only when the engine's Beam graph dispatch
 counters (`get_gr_beam_graph_runtime_stats`) grew during the measured batches;
 `graph_replay.dispatch_deltas` lists the counters that changed.
+
+`ranking_metrics.py` is a port of MiniOneRec's `calc.py`: HR@K and NDCG@K for
+K in 1, 3, 5, 10, 20, 50.
+
+## Compare
+
+```bash
+python -m benchmarks.minionerec.compare \
+  --minionerec-dir "$WORKDIR/MiniOneRec" \
+  --candidate "$WORKDIR/out/$CATEGORY/full/predictions.json" \
+  --reference "$WORKDIR/out/$CATEGORY/reference/reference.json" \
+  --catalog "$WORKDIR/work/$CATEGORY/catalog/catalog.json" \
+  --category "$CATEGORY" --out-dir "$WORKDIR/out/$CATEGORY/full"
+```
+
+`compare.py` pairs rows by `row` or by position if labels are absent. It rejects
+mismatched targets and requires each `predict` to be a list of strings. It reads
+`user_id` from the category's test CSV under `--minionerec-dir`, checks the ordered
+IDs against the SHA-256 in `upstream.py` and looks up the user for each paired row.
+This also works with saved predictions. A `--limit` run compares only the selected
+rows against the reference, without a [verdict](#verdict).
+
+For each metric, the report gives the mean paired difference (candidate minus
+reference) and a 95% percentile bootstrap interval. Each of 10,000 resamples draws
+as many users as appear in the paired rows, with replacement. Each selected user
+contributes all their paired rows together, including repeated draws of that user.
+Dividing the sum of the differences by the number of interactions in the draw
+keeps the same weighting as the reported mean. The seeds are 0-5 for HR at
+K = 1, 3, 5, 10, 20, 50 and 6-11 for NDCG, even if shorter lists omit larger K.
+
+## Verdict
+
+`noninferior_at_10` is true when vLLM-GR is no worse than `evaluate.py` at K=10 by more
+than the margin: the lower 95% bounds of the HR@10 and NDCG@10 differences must both be
+above `-margin` (0.5 points). Otherwise the report says "not shown".
+It is `null`, "not evaluated" with the reason, for a partial test split, a row with
+fewer than 10 beams, or a beam score that is NaN or infinite, on either side. A file
+without `scores`, like `evaluate.py`'s, has nothing to check there. The verdict is also
+`null` when a file without `row` labels, again like `evaluate.py`'s, does not hold the
+pinned split's histories and targets in order (a SHA-256 in `upstream.py`): users can
+share a target, so matching targets do not show that two rows are the same user's. If no
+row on one side reaches 10 beams, there is no K=10 to compare: `compare.py` stops with
+an error and writes no report.
+
+`evaluate.py` is constrained to the catalog, so the report also withholds the verdict
+when any of the first 10 reference predictions in a paired row, after cleaning, is not a
+catalog SID. A damaged prediction can replace a reference hit and make the candidate
+look better. For a reference that ran without the constraint, pass
+`--unconstrained-reference`: SIDs outside the catalog are then scored as misses, and
+only an empty prediction withholds the verdict.
+
+- The rule and its margin are fixed in `compare.py`. A run that misses them is reported
+  as "not shown", never judged again with another margin.
+- K=10 is the largest K that the MiniOneRec paper reports. The report still gives every
+  K with its interval.
+- 0.5 points is about 3% of the HR@10 these checkpoints reach on these splits.
+- The verdict is one-sided on purpose: the two sides score beams by different rules,
+  so a difference in either direction is expected
+  and reported, and vLLM-GR scoring higher is not a claim of better accuracy.
