@@ -209,6 +209,25 @@ def _exercise_http_beam_extension_parameters(chat: bool, explicit_k: bool) -> No
 
 
 @pytest.mark.l1  # type: ignore[misc]
+def test_completion_schema_describes_excluded_sids(sampling_patch: None) -> None:
+    """Generated clients see one key that nests lists or takes null; the others keep their rule."""
+    null, integer = {"type": "null"}, {"type": "integer"}
+    token = {"type": "integer", "minimum": 0, "exclusiveMaximum": 2**31}
+    sid = {"type": "array", "items": token, "minItems": 3, "maxItems": 3}
+    prompt = {"type": "array", "items": sid, "maxItems": 4096}
+    lists = {"type": "array", "items": {"anyOf": [prompt, null]}}
+    others = [{"type": "string"}, integer, {"type": "number"}, {"type": "array", "items": integer}]
+    assert CompletionRequest.model_json_schema()["properties"]["vllm_xargs"]["anyOf"] == [
+        {
+            "type": "object",
+            "properties": {"excluded_sids": {"anyOf": [lists, null]}},
+            "additionalProperties": {"anyOf": others},
+        },
+        null,
+    ]
+
+
+@pytest.mark.l1  # type: ignore[misc]
 @pytest.mark.parametrize("value", [[[1, 2]], None, [1, "x"]])  # type: ignore[misc]
 def test_completion_xargs_keep_upstream_values_except_excluded_sids(
     sampling_patch: None, value: Any
