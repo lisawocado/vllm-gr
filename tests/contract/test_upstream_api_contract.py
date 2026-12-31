@@ -207,7 +207,9 @@ def test_vllm_cuda_model_runner_output_contract() -> None:
     output = GRModelRunnerOutput(req_ids=["r0"], sampled_token_ids=[[0]])
     assert (output.req_ids, output.sampled_token_ids) == (["r0"], [[0]])
 
-    assert callable(AsyncModelRunnerOutput.get_kv_connector_output)
+    # When get_output() raises, vLLM's executor calls this hook with no arguments.
+    for cls in (AsyncModelRunnerOutput, AsyncGPUBeamOutput, AsyncGRRetireOutput):
+        inspect.signature(cls.get_kv_connector_output).bind(object())
     # A new abstract method would stop GR from building its async outputs.
     assert not AsyncGPUBeamOutput.__abstractmethods__
     assert not AsyncGRRetireOutput.__abstractmethods__
