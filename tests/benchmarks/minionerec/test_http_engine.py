@@ -28,6 +28,7 @@ class FakeServing:
     def __init__(self) -> None:
         self.requests: list[CompletionRequest] = []
         self.beams_per_prompt = 50
+        self.indexes = list(range(100))
 
     async def create_completion(
         self, request: CompletionRequest, raw_request: Request
@@ -36,7 +37,7 @@ class FakeServing:
         tails = ([[10, 11, 12]] + [[13, 14, 15]] * 49)[: self.beams_per_prompt]
         beams = [(prompt, tail) for prompt in request.prompt for tail in tails]
         choices = [
-            {"index": i, "text": "", "prompt_token_ids": prompt, "token_ids": tail}
+            {"index": self.indexes[i], "text": "", "prompt_token_ids": prompt, "token_ids": tail}
             for i, (prompt, tail) in enumerate(beams)
         ]
         usage = {"prompt_tokens": 0, "total_tokens": 0}
@@ -95,6 +96,18 @@ def test_url_run_stops_on_a_refused_request_or_missing_beams(
         run.main([*argv, "--url", "http://server:8000"])
     with pytest.raises(RuntimeError, match="/v1/completions: HTTP 404"):
         run.main([*argv, "--url", "http://server:8000/wrong"])
+    assert not (tmp_path / "out" / "predictions.json").exists()
+
+
+@pytest.mark.parametrize("indexes", [[1, 0], [0, 0]], ids=["swapped", "repeated"])  # type: ignore[misc]
+def test_url_run_stops_when_the_beams_are_out_of_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, serving: FakeServing, indexes: list[int]
+) -> None:
+    install_fakes(monkeypatch)
+    serving.indexes[:2] = indexes
+    argv = ["--work", str(make_work(tmp_path, 1)), "--out-dir", str(tmp_path / "out")]
+    with pytest.raises(RuntimeError, match=r"choice \d has index"):
+        run.main([*argv, "--url", "http://server:8000"])
     assert not (tmp_path / "out" / "predictions.json").exists()
 
 

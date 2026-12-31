@@ -55,12 +55,17 @@ class HTTPEngine:
             "include_stop_str_in_output": params.include_stop_str_in_output,
             "return_token_ids": True,
         }
+        choices = self._post("v1/completions", body)["choices"]
+        if len(choices) != width * len(prompts):
+            raise RuntimeError(f"{len(choices)} beams for {len(prompts)} prompts of {width}")
+        # Without scores, only a beam's place in the list tells its prompt and its rank.
+        for i, choice in enumerate(choices):
+            if choice["index"] != i:
+                raise RuntimeError(f"choice {i} has index {choice['index']}")
         beams = [
             SimpleNamespace(tokens=c["prompt_token_ids"] + c["token_ids"], cum_logprob=float("nan"))
-            for c in self._post("v1/completions", body)["choices"]
+            for c in choices
         ]
-        if len(beams) != width * len(prompts):
-            raise RuntimeError(f"{len(beams)} beams for {len(prompts)} prompts of {width}")
         return [
             SimpleNamespace(sequences=beams[i : i + width]) for i in range(0, len(beams), width)
         ]
