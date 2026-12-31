@@ -12,9 +12,10 @@ MiniOneRec's own `evaluate.py` on the same rows.
 - Disk for one checkpoint folder (`Office_ckpt` holds a `model.safetensors` of about
   3.6 GB), plus the MiniOneRec checkout. `prepare.py` links the checkpoint files rather
   than copying them.
-- For the prompt check: a second environment with MiniOneRec's pins
-  (no vLLM), because `check_prompts.py` imports MiniOneRec's own `data.py`. MiniOneRec's
-  pinned libraries are older than vLLM-GR's, so use a separate Python 3.12 environment:
+- For the prompt check and the reference run: a second environment with MiniOneRec's pins
+  (no vLLM), because `check_prompts.py` imports MiniOneRec's own `data.py` and `evaluate.py`
+  runs there on the GPU. MiniOneRec's pinned
+  libraries are older than vLLM-GR's, so use a separate Python 3.12 environment:
 
 ```bash
 uv venv --python 3.12 /path/to/venv-ref
@@ -35,6 +36,28 @@ Categories are `Office_Products` (checkpoint folder `Office_ckpt`) and
 each `model.safetensors`, and lists the files a checkpoint folder needs to load; the
 folders' training leftovers (RNG states, scheduler, trainer state, a DeepSpeed script)
 are not downloaded.
+
+## One command
+
+```bash
+REF_PYTHON=/path/to/venv-ref/bin/python \
+  benchmarks/minionerec/run_recipe.sh Office_Products "$WORKDIR"
+```
+
+`CATEGORY` is `Office_Products` or `Industrial_and_Scientific`. Run it from the
+vLLM-GR environment on a CUDA GPU. `REF_PYTHON` is the python of the MiniOneRec
+environment (see [Requirements](#requirements)); use an absolute path. The script clones
+MiniOneRec at its pin into `WORKDIR` if it is not there yet, and downloads the checkpoint
+files at their pinned revision on every run, skipping finished files (the path of
+`WORKDIR` must not contain `llama` or `gpt2`). It then runs prepare, the prompt check,
+`run.py`, MiniOneRec's `evaluate.py` and `compare.py`. Results land in
+`$WORKDIR/out/<category>/`: `full/` for the vLLM-GR run (`predictions.json`,
+`run_meta.json`) and the report (`report.json`, `report.md`), `reference/reference.json` for
+`evaluate.py`, and `timing.json` with the wall time of each side's command
+(`vllm_gr_run_s` for `run.py`, `evaluate_py_s`), model load included. `evaluate.py`
+builds its prompts and prefix tree inside its run; on the vLLM-GR side `prepare.py`
+builds them beforehand and is not in `vllm_gr_run_s`. Report speed separately from
+accuracy.
 
 ## convert_catalog.py
 
@@ -147,6 +170,18 @@ counters (`get_gr_beam_graph_runtime_stats`) grew during the measured batches;
 `ranking_metrics.py` is a port of MiniOneRec's `calc.py`: HR@K and NDCG@K for
 K in 1, 3, 5, 10, 20, 50.
 
+## Reference run
+
+The reference is MiniOneRec's own `evaluate.py`, unmodified, in the MiniOneRec environment
+described under [Requirements](#requirements). `run_recipe.sh` holds the command. To run it
+by hand:
+
+- Run it from inside the MiniOneRec checkout.
+- Pass the original checkpoint folder (`$WORKDIR/hf/Office_ckpt` or `Industrial_ckpt`,
+  `use_cache` untouched), not the patched copy in the work folder. Its path must not contain
+  `llama` or `gpt2`, which change how `evaluate.py` builds its constraint tree.
+- Create the output folder first: it writes its result file only at the end.
+
 ## Compare
 
 ```bash
@@ -199,6 +234,41 @@ only an empty prediction withholds the verdict.
 - K=10 is the largest K that the MiniOneRec paper reports. The report still gives every
   K with its interval.
 - 0.5 points is about 3% of the HR@10 these checkpoints reach on these splits.
-- The verdict is one-sided on purpose: the two sides score beams by different rules,
-  so a difference in either direction is expected
+- The verdict is one-sided on purpose: the two sides score beams by different rules
+  ([below](#why-the-rankings-differ)), so a difference in either direction is expected
   and reported, and vLLM-GR scoring higher is not a claim of better accuracy.
+
+## CI accuracy gate
+
+The [nightly GPU test](../../tests/e2e/minionerec/test_accuracy_gpu.py) runs `prepare.py`
+and `run.py` on both full test splits. It does not run `evaluate.py`: each HR@10 and
+NDCG@10 must reach the `evaluate.py` value in the
+[baseline](../../tests/baseline/minionerec_accuracy.json) minus the same 0.5 points.
+Equality passes. This is a looser check than the [verdict](#verdict): it compares the
+averages only, with no interval, so a run that passes here can still be "not shown" there.
+Run the recipe to judge a change against the verdict. The test also checks the row count
+and the `prompts.json` digest, and it fails on any SID outside the catalog, any beam score
+that is NaN or infinite, any row with fewer than 50 distinct beams, or graph replay that
+was not observed. It needs `MINIONEREC_ACCURACY_OUTPUT_DIR`:
+
+```bash
+MINIONEREC_ACCURACY_OUTPUT_DIR=minionerec_accuracy_results \
+  pytest -sv --run-slow --strict-test-levels \
+  -m 'l4 and gpu_test' tests/e2e/minionerec/test_accuracy_gpu.py
+```
+
+Set `MINIONEREC_DIR` to use an existing MiniOneRec checkout at the pin instead of a
+shallow fetch. Each category writes `run_meta.json`, `predictions.json` and `gate.json`
+under the output folder.
+
+## Why the rankings differ
+
+The two runs score beams by different rules. The Constraint Table backend normalizes
+each step over the catalog's token-id window and sums 3 terms, one per SID token.
+`evaluate.py` normalizes over the full vocabulary and sums 5 terms (it adds the newline
+and EOS). So the two top-10 lists differ on nearly every row even where HR and NDCG
+agree. In the December 21 recheck the top-10 sets differ on 4,862 of 4,866 Office rows
+and 4,474 of 4,533 Industrial rows. On average the two sides share 4.9 of 10 items on
+Office and 6.4 on Industrial, and the top item agrees on 57% and 62% of rows.
+`compare.py` reports metrics only; these counts come from the saved per-row predictions
+of both sides. This recipe does not change scoring.
