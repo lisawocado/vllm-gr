@@ -40,7 +40,7 @@ CUDA_PATHS = (
     b"vllm_gr/ops/cuda/",
     b"vllm_gr/platforms/cuda/",
 )
-NPU_PATHS = (b"vllm_gr/platforms/npu/", b"tools/npu/")
+NPU_PATHS = (b"vllm_gr/platforms/npu/", b"vllm_ascend_native/", b"tools/npu/")
 SHARED_PATHS = (
     b"vllm_gr/config/",
     b"vllm_gr/engine/",
@@ -158,7 +158,7 @@ SHADOW_PATHS = {
         b"tests/kernels/test_rec_constrained_topk_gpu.py",
     },
     "npu": {
-        b"vllm_gr/platforms/npu/ops/xattention.py",
+        b"vllm_ascend_native/ops/xllm/xattention.py",
         b"tests/ascend/test_npu_xattention.py",
         b"tests/ascend/test_npu_attention.py",
         b"tests/ascend/test_qkv_fusion.py",
@@ -182,13 +182,13 @@ def _ready_shadow_report(paths: list[bytes], extra: set[str]) -> str:
     reviewed = {
         "npu": {
             "npu-beam-search-performance",
-            "npu-decode-benchmark",
+            "l2-npu-decode-benchmark",
             "l2-npu-contract",
             "l2-npu-onerec-parity",
         },
         "cuda": {
             "beam-v1-performance",
-            "decode-benchmark",
+            "l2-decode-benchmark",
             "l2-gpu-kernels",
             "l2-gpu-inproc",
             "l2-gpu-constraints",
@@ -291,6 +291,10 @@ def _docs_only(paths: list[bytes]) -> bool:
     return bool(paths) and all(map(is_documentation, paths))
 
 
+def ready_e2e_label(label: str) -> str:
+    return f"Ready L3: {label}"
+
+
 def add_ready_e2e(steps: list[dict[str, Any]], platforms: set[str]) -> None:
     """Reuse the Merge commands, hardware and artifacts ahead of the summary barrier."""
     uploads = {step["key"]: step for step in steps if "key" in step}
@@ -323,7 +327,7 @@ def add_ready_e2e(steps: list[dict[str, Any]], platforms: set[str]) -> None:
             job["if"] += f" && !({nightly['if']})"
         job["depends_on"] = ready["depends_on"]
         job["key"] = f"ready-{key}"
-        job["label"] = f"Ready L3: {job['label']}"
+        job["label"] = ready_e2e_label(job["label"])
         extra.append(job)
     steps[barrier:barrier] = extra
 
@@ -529,6 +533,31 @@ def _select_cuda_image(step: dict[str, Any]) -> None:
         container["image"] += "-layered"
 
 
+def _configure_kubernetes_job(step: dict[str, Any]) -> None:
+    """Apply per-step overrides without changing the hardware preset."""
+    step["plugins"] = deepcopy(step["plugins"])
+    kubernetes = step["plugins"][0]["kubernetes"]
+    if "kubernetes_startup_minutes" in step:
+        # The Kubernetes Job clock starts before the Buildkite step timeout.
+        startup = step.pop("kubernetes_startup_minutes")
+        if type(startup) is not int or startup <= 0:
+            raise ValueError("kubernetes_startup_minutes must be a positive integer")
+        kubernetes["jobActiveDeadlineSeconds"] = (step["timeout_in_minutes"] + startup) * 60
+
+    if step.pop("kubernetes_distinct_hosts", False):
+        # Spread only the parallel jobs of this step within this build.
+        labels = {
+            "vllm.ai/parallel-build": "${BUILDKITE_BUILD_ID?}",
+            "vllm.ai/parallel-step": step["key"],
+        }
+        kubernetes.setdefault("metadata", {}).setdefault("labels", {}).update(labels)
+        affinity = kubernetes["podSpec"].setdefault("affinity", {})
+        anti = affinity.setdefault("podAntiAffinity", {})
+        anti.setdefault("requiredDuringSchedulingIgnoredDuringExecution", []).append(
+            {"labelSelector": {"matchLabels": labels}, "topologyKey": "kubernetes.io/hostname"}
+        )
+
+
 def expand_steps(steps: list[Any], presets: dict[str, dict[str, Any]]) -> None:
     for step in steps:
         if not isinstance(step, dict):
@@ -548,7 +577,9 @@ def expand_steps(steps: list[Any], presets: dict[str, dict[str, Any]]) -> None:
         if conflicts:
             raise ValueError(f"Preset {name!r} conflicts with step fields: {sorted(conflicts)}")
         step.update(preset)
-        if name == "l4_1":
+        if "kubernetes_startup_minutes" in step or "kubernetes_distinct_hosts" in step:
+            _configure_kubernetes_job(step)
+        if name in {"l4_1", "h100_1"}:
             _select_cuda_image(step)
         _monitor_cpu(step)
         _diagnose_command(step)

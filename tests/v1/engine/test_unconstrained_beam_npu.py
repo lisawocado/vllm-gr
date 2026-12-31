@@ -21,7 +21,9 @@ from vllm_gr.config import ConstraintConfig, ConstraintMode, GRConfig
 from vllm_gr.constraints.backend import (
     ConstraintOutput,
 )
-from vllm_gr.platforms.npu.candidates import select_unconstrained_candidates
+from vllm_gr.platforms.npu.gr.beam.candidates import (
+    select_unconstrained_candidates,
+)
 from vllm_gr.v1.beam.batch_contracts import (
     BEAM_BATCH_PROTOCOL_VERSION,
     BeamBatchItem,
@@ -295,7 +297,7 @@ def test_remote_frontend_uses_admitted_kv_geometry_and_runner() -> None:
     from dataclasses import asdict
 
     from vllm_gr.config import GRConfig
-    from vllm_gr.platforms.npu.gr_platform import AscendGRPlatform
+    from vllm_gr.platforms.npu.gr.platform import AscendGRPlatform
     from vllm_gr.v1.beam.admission import beam_limits
     from vllm_gr.v1.engine.beam_admission import validate_gr_device_config
 
@@ -303,7 +305,9 @@ def test_remote_frontend_uses_admitted_kv_geometry_and_runner() -> None:
         additional_config={},
         device_config=SimpleNamespace(device="npu"),
         scheduler_config=SimpleNamespace(max_num_batched_tokens=128),
-        model_config=SimpleNamespace(hf_config=SimpleNamespace(num_key_value_heads=2, head_dim=64)),
+        model_config=SimpleNamespace(
+            hf_config=SimpleNamespace(num_key_value_heads=2), get_head_size=lambda: 64
+        ),
     )
     GRConfig(
         constraint=ConstraintConfig(), beam_max_width=2, beam_max_decode_steps=5

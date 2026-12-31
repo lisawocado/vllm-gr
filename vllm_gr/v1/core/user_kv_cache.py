@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
-from vllm_gr.user_kv import UserKVRef, history_token_digest
+from vllm_gr.user_kv import UserKVPrefillPlan, UserKVRef, history_token_digest
 
 if TYPE_CHECKING:
     from vllm.v1.core.kv_cache_manager import KVCacheBlocks, KVCacheManager
@@ -20,6 +20,10 @@ if TYPE_CHECKING:
     from vllm_gr.config.models import UserKVConfig
 
 _UserKey = tuple[str, str | None, str]
+
+
+class UserKVPrefillUnavailable(ValueError):
+    """No exact managed Prefill capture covers the requested geometry."""
 
 
 class UserKVGraphPolicy(Protocol):
@@ -34,6 +38,7 @@ class UserKVGraphPolicy(Protocol):
 class _History:
     ref: UserKVRef
     blocks: tuple[KVCacheBlock, ...]
+    prompt_length: int
 
 
 @dataclass(slots=True)
@@ -41,10 +46,20 @@ class UserKVSessionState:
     ref: UserKVRef
     key: _UserKey
     epoch: int | None = None
-    computed_tokens: int = 0
+    plan: UserKVPrefillPlan | None = None
     source: _History | None = None
     pending: _History | None = None
     retry_cold_prefill: bool = False
+    prompt_length: int = 0
+    fallback_history: _History | None = None
+
+    @property
+    def computed_tokens(self) -> int:
+        return self.plan.cached_tokens if self.plan else 0
+
+    @property
+    def protected_history(self) -> _History | None:
+        return self.source or self.fallback_history
 
 
 class UserKVCache:
@@ -64,6 +79,9 @@ class UserKVCache:
         self.max_blocks = config.max_blocks
         self.block_size = block_size
         self.graph_policy = graph_policy
+        # Earlier providers expose only width and Prefill validation. Absence
+        # of repeat qualification always means a full populate.
+        self._supports_repeat = getattr(graph_policy, "supports_repeat_prefill", None)
         self.epoch = 0
         self._entries: OrderedDict[_UserKey, _History] = OrderedDict()
         self._resident_blocks = 0
@@ -94,18 +112,46 @@ class UserKVCache:
             raise ValueError("user_kv history changed without a new history_version")
         return history
 
-    def plan_prefill(self, state: UserKVSessionState, prompt_length: int) -> None:
+    def plan_prefill(self, state: UserKVSessionState, prompt_length: int) -> UserKVPrefillPlan:
         history = self._matching_history(state)
-        source = (
-            history if state.ref.operation == "reuse" and not state.retry_cold_prefill else None
-        )
+        source = None if state.retry_cold_prefill else history
         pages = min(len(source.blocks), (prompt_length - 1) // self.block_size) if source else 0
         computed = pages * self.block_size
-        query = prompt_length - computed
-        self.graph_policy.validate_prefill(query, prompt_length)
+        fallback_history = None
+        if state.ref.operation == "populate":
+            # Keep the provenance of the original cold fill. A later hit only
+            # computes a suffix and must never become the source of the pages.
+            self.graph_policy.validate_prefill(prompt_length, prompt_length)
+            if not (
+                source is not None
+                and computed
+                and self._supports_repeat is not None
+                and self._supports_repeat(
+                    prompt_length, prompt_length - computed, source.prompt_length
+                )
+            ):
+                computed = 0
+        else:
+            try:
+                self.graph_policy.validate_prefill(prompt_length - computed, prompt_length)
+            except UserKVPrefillUnavailable as warm_error:
+                if not pages:
+                    raise
+                try:
+                    self.graph_policy.validate_prefill(prompt_length, prompt_length)
+                except UserKVPrefillUnavailable as cold_error:
+                    raise UserKVPrefillUnavailable(
+                        f"Warm Prefill unavailable: {warm_error}. "
+                        f"Cold Prefill fallback unavailable: {cold_error}"
+                    ) from cold_error
+                # Keep the directory pin, but give this cold request its own pages.
+                fallback_history, source, computed = source, None, 0
         state.epoch = self.epoch
-        state.source = source if pages else None
-        state.computed_tokens = computed
+        state.prompt_length = prompt_length
+        state.source = source if computed else None
+        state.fallback_history = fallback_history
+        state.plan = UserKVPrefillPlan(state.ref.operation, computed)
+        return state.plan
 
     def computed_blocks(self, state: UserKVSessionState) -> tuple[KVCacheBlocks, int, int]:
         if state.source is None:
@@ -115,7 +161,7 @@ class UserKVCache:
         return blocks, state.computed_tokens, 0
 
     def record_hit(self, state: UserKVSessionState) -> None:
-        if state.source is not None:
+        if state.source is not None and state.ref.operation == "reuse":
             self._entries.move_to_end(state.key)
 
     def stage(
@@ -132,7 +178,7 @@ class UserKVCache:
         ):
             raise ValueError("user_kv Prefill receipt does not match the live history pages")
         self.manager.block_pool.touch(blocks)
-        state.pending = _History(state.ref, blocks)
+        state.pending = _History(state.ref, blocks, state.prompt_length)
 
     @staticmethod
     def _idle(history: _History) -> bool:
@@ -162,15 +208,24 @@ class UserKVCache:
         self.graph_policy.validate_prefill(prompt_length, prompt_length)
         self._remove(state.key)
         state.source = None
-        state.computed_tokens = 0
+        state.plan = None
         state.retry_cold_prefill = True
         return True
 
     def publish(self, state: UserKVSessionState) -> bool:
         pending = state.pending
-        if pending is None or state.epoch != self.epoch:
+        if state.epoch != self.epoch:
             return False
         previous = self._entries.get(state.key)
+        if pending is None:
+            if (
+                state.ref.operation != "populate"
+                or previous is None
+                or previous is not state.source
+            ):
+                return False
+            self._entries.move_to_end(state.key)
+            return True
         if previous is not None and previous.ref == pending.ref:
             self._release_pending(state)
             self._entries.move_to_end(state.key)
@@ -208,6 +263,7 @@ class UserKVCache:
     def release(self, state: UserKVSessionState) -> None:
         self._release_pending(state)
         state.source = None
+        state.fallback_history = None
 
     def reset(self, reset_native: Callable[[], bool]) -> bool:
         """Release directory pins for an idle native reset and commit on success."""
