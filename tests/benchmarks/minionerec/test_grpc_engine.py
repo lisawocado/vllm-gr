@@ -234,6 +234,20 @@ def test_load_test_refuses_callers_that_would_have_no_request(
     assert f"--concurrency must be from 1 to --requests ({requests})" in capsys.readouterr().err
 
 
+def test_load_test_refuses_changed_prompts_before_it_sends_any(
+    tmp_path: Path, core: FakeCore
+) -> None:
+    publish_test_limits(core.vllm_config, "cuda")
+    work, out = make_work(tmp_path, 4), tmp_path / "out"
+    prompts = json.loads((work / "prompts.json").read_text())
+    prompts["rows"][3]["prompt_ids"][0] = 9
+    (work / "prompts.json").write_text(json.dumps(prompts))
+    argv = ["--work", str(work), "--out-dir", str(out), "--url", core.url]
+    with pytest.raises(SystemExit, match="does not match prepare.json"):
+        grpc_load.main([*argv, "--batch-sizes", "1", "--concurrency", "1", "--requests", "2"])
+    assert not core.requests and not out.exists()
+
+
 def test_load_test_needs_new_rows_for_every_request(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

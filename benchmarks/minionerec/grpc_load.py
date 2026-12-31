@@ -22,7 +22,7 @@ from benchmarks.baseline import write_json
 from benchmarks.metrics import distribution_ms
 from benchmarks.minionerec.common import utc_now
 from benchmarks.minionerec.grpc_engine import GRPCEngine
-from benchmarks.minionerec.run import beam_params
+from benchmarks.minionerec.run import beam_params, load_prompts
 from vllm_gr.config.models import SUPPORTED_BEAM_BATCH_SIZES
 
 
@@ -69,7 +69,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     prepared = json.loads((args.work / "prepare.json").read_text(encoding="utf-8"))
-    rows = json.loads((args.work / "prompts.json").read_text(encoding="utf-8"))["rows"]
+    rows = load_prompts(args.work / "prompts.json", prepared)
     needed = max(args.batch_sizes) * args.requests
     if needed > len(rows):
         p.error(f"--requests {args.requests} needs {needed} rows, the split has {len(rows)}")
