@@ -126,7 +126,7 @@ def _model(vocab: int) -> SimpleNamespace:
 
 
 def test_sid_exclusions_are_a_cuda_opt_in() -> None:
-    from vllm_gr.platforms.npu.gr_platform import AscendGRPlatform
+    from vllm_gr.platforms.npu.gr.platform import AscendGRPlatform
 
     classes = (GRPlatform, CudaGRPlatform, RocmGRPlatform, AscendGRPlatform)
     assert [cls for cls in classes if cls.supports_sid_exclusions] == [CudaGRPlatform]
