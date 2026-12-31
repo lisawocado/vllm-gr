@@ -151,10 +151,31 @@ def test_changed_schedule_discards_old_cache_and_recaptures(
     first, _ = run(worker, base, 1, 0, (2, 3, 4))
     run(worker, base, 2, 1, (2, 3, 4))
     assert len(worker._gr_gpu_stage_runner_cache) == 2
-    owner, _ = run(worker, base, 1, 2, (3, 2, 4))
+    captures: list[Any] = []
+    original = BeamDecodeGraph.capture
+
+    def capture(self: BeamDecodeGraph, *args: Any, **kwargs: Any) -> None:
+        if not self.ready:
+            captures.append(self.signature)
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(BeamDecodeGraph, "capture", capture)
+    owner, output = run(worker, base, 1, 2, (3, 2, 4))
     assert owner is not first
     assert set(worker._gr_gpu_stage_runner_cache) == {1}
-    assert all(sig.batch_size == 1 for sig in worker._beam_decode_graph._bindings)
+    # V2 shares worker-owned fixed inputs across schedules, so changing the
+    # schedule replaces the adapter cache without discarding or recapturing
+    # already-captured (B, W) Decode graphs.
+    assert captures == []
+    assert {(sig.batch_size, sig.beam_width) for sig in worker._beam_decode_graph._bindings} == {
+        (1, 2),
+        (1, 3),
+        (2, 2),
+        (2, 3),
+    }
+    reference, reference_base = make_worker(torch.float16, False, True)
+    _, expected = run(reference, reference_base, 1, 2, (3, 2, 4))
+    assert output == expected
 
 
 @torch.inference_mode()  # type: ignore[misc]
@@ -271,7 +292,7 @@ def test_cache_disabled_keeps_latest_adapter_and_cuda_graphs(
 
     monkeypatch.setattr(BeamDecodeGraph, "capture", capture)
     previous = None
-    for i, (batch, expected_captures) in enumerate(((1, 2), (1, 2), (2, 2), (1, 4))):
+    for i, (batch, expected_captures) in enumerate(((1, 2), (1, 2), (2, 2), (1, 2))):
         owner, output = run(worker, base, batch, i, (2, 3, 4))
         _, expected = run(reference, reference_base, batch, i, (2, 3, 4))
         assert output == expected
