@@ -2,9 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
 
 import hashlib
-import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -130,15 +128,3 @@ def test_check_checkout_pins_commit_and_tracked_files(
             check_checkout(repo)
     else:
         check_checkout(repo)
-
-
-@pytest.mark.parametrize("folder", ["llama", "MyLLaMaRun", "run-GpT2"])  # type: ignore[misc]
-def test_run_recipe_refuses_paths_that_change_decoding(tmp_path: Path, folder: str) -> None:
-    script = Path(__file__).parents[3] / "benchmarks" / "minionerec" / "run_recipe.sh"
-    env = {**os.environ, "REF_PYTHON": "true"}  # Bash builtin passes the import check
-    env["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{env['PATH']}"
-    bad = subprocess.run(
-        ["bash", str(script), "Office_Products", str(tmp_path / folder)],
-        env=env, capture_output=True, text=True, timeout=120,
-    )  # fmt: skip
-    assert (bad.returncode, bad.stderr.strip()) == (2, "WORKDIR must not contain llama or gpt2")

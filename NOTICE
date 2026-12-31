@@ -102,7 +102,6 @@ Local files adapted from MiniOneRec. Paths on the left are under
 benchmarks/minionerec/; paths on the right are upstream:
   prompts.py          data.py (BaseDataset.generate_prompt,
                       EvalSidDataset.get_history and pre, Tokenizer.encode)
-  ranking_metrics.py  calc.py
 
 These notices concern the adapted code; they do not grant rights to the
 Amazon review data or to model checkpoints used with that code.
