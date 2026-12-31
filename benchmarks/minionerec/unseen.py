@@ -24,7 +24,7 @@ from typing import Any
 
 from benchmarks.baseline import write_json
 from benchmarks.minionerec import upstream
-from benchmarks.minionerec.compare import compare, pair_rows
+from benchmarks.minionerec.compare import compare, pair_rows, pairs_digest
 from benchmarks.minionerec.ranking_metrics import clean_prediction, clean_target
 
 SIDES = ("candidate", "reference")
@@ -51,6 +51,11 @@ def unseen_report(
 ) -> dict[str, Any]:
     """Seen shares over all rows, then the metrics of the rows with an unseen target."""
     pairs = pair_rows(candidate, reference)
+    # Users can share a target, so without row labels only the split itself shows whose row it is.
+    for name, side in zip(SIDES, (candidate, reference), strict=True):
+        labelled = all("row" in row for row in side)
+        if not labelled and pairs_digest(side) != upstream.TEST_PAIRS_SHA256[category]:
+            raise ValueError(f"the {name} has no 'row' labels and differs from the pinned split")
     numbers = sorted(row.get("row", position) for position, row in enumerate(candidate))
     for r, (cand, _) in zip(numbers, pairs, strict=True):
         if r >= len(test_rows):

@@ -277,6 +277,8 @@ and with the seen SIDs removed, at every K that the shortest list left in a scor
 - Differences and intervals are computed as in [Compare](#compare). There is no verdict,
   because the margin was set for the full split.
 - A SID counts as seen when any item that shares it is in the history.
+- Users can share a target, so a file without `row` labels, like `evaluate.py`'s, must hold the
+  pinned split's histories and targets in order. Otherwise it is an error.
 
 ## Why the rankings differ
 

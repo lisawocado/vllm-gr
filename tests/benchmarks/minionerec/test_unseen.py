@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from benchmarks.minionerec import unseen, upstream
+from benchmarks.minionerec.compare import pairs_digest
 from benchmarks.minionerec.upstream import EvalRow
 from tests.benchmarks.minionerec.test_compare import pin_users
 
@@ -109,6 +110,25 @@ def test_a_history_file_of_another_split_is_refused() -> None:
         report([EvalRow([], OTHER[0], "u1")], side, side)
     with pytest.raises(ValueError, match="row 0: not in the test CSV"):
         report([], side, side)
+
+
+def test_a_file_without_row_labels_must_hold_the_pinned_split(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two users with one target: only the input tells whose row it is.
+    rows = [EvalRow(SEEN[:1], TARGET, "u1"), EvalRow(SEEN[1:2], TARGET, "u2")]
+    cand = [record(i, OTHER[:20]) for i in range(2)]
+    ref = [
+        {"input": f"user {i}", "output": TARGET, "predict": [SEEN[i], *OTHER[:19]]}
+        for i in range(2)
+    ]
+    monkeypatch.setitem(upstream.TEST_PAIRS_SHA256, CAT, pairs_digest(ref))
+    assert report(rows, cand, ref)["reference"]["seen"]["top1"] == 1.0
+    for some in (cand, cand[:1]):  # a subset too: the reference still covers the split
+        with pytest.raises(ValueError, match="the reference has no 'row' labels and differs"):
+            report(rows, some, ref[::-1])
+    with pytest.raises(ValueError, match="the candidate has no 'row' labels and differs"):
+        report(rows, ref[::-1], ref)
 
 
 def test_cli_reads_the_histories_and_writes_both_reports(
