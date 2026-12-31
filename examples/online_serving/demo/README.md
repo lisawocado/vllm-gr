@@ -82,6 +82,13 @@ This model's codes have four tokens, and a Constraint Table holds three. The sea
 the third, so products that differ only in the fourth token are one answer. That concerns about
 one product in six. Open a recommendation to see the others behind it.
 
+Purchases are shortened in the same way: the prompt gives each one its first three tokens and
+the most common fourth token, `<|sid_768|>`. Two products that differ only in the fourth token
+therefore give the same list. In a test on 3,000 shoppers with Transformers, the next purchase
+was in the top 10 for 112 of them with this prompt and for 110 with the real fourth tokens. The
+lists do change: for shoppers with a purchase whose real fourth token is another one, the two
+top 10s shared eight products on average.
+
 ## Add your model
 
 1. Write a file with a class named `Model` that extends `Recommender` in

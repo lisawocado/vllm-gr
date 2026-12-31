@@ -35,7 +35,9 @@ SYSTEM = (
     " <|sid_start|><|sid_0|><|sid_256|><|sid_512|><|sid_768|><|sid_end|> that encode product"
     " information and relationships."
 )
-FOURTH = "<|sid_768|>"  # the most common fourth token by far: every code has a product with it
+# Purchases go into the prompt by their first three tokens and the most common fourth one: every
+# code has a product with it. Products that share the three give the same prompt (see README.md).
+FOURTH = "<|sid_768|>"
 
 # Shoppers of the test file, picked by hand: what they bought, and what they bought next.
 EXAMPLES = (

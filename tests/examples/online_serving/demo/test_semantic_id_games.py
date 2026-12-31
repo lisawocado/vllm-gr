@@ -76,6 +76,16 @@ def test_the_most_bought_product_stands_for_a_shared_code(work: Path) -> None:
     assert [titles[i] for i in model.shelf] == ["Racing game", "Red controller"]
 
 
+def test_purchases_that_share_a_code_give_the_same_prompt(work: Path) -> None:
+    model = games.Model(argparse.Namespace(work=work))
+    demo = server.Demo(model, {"table": toy.Backend("table")})
+    prompt = {
+        item["title"]: demo.recommend([i], "table")["prompt"] for i, item in enumerate(model.items)
+    }
+    assert prompt["Red controller"] == prompt["Blue controller"] != prompt["Headset"]
+    assert sid((0, 256, 512, 768)) in prompt["Red controller"]  # its own fourth is 769
+
+
 def test_the_prompt_ends_where_the_code_starts(work: Path) -> None:
     model = games.Model(argparse.Namespace(work=work))
     text, ids = model.prompt([sid((0, 256, 512)), sid((1, 256, 513))])
