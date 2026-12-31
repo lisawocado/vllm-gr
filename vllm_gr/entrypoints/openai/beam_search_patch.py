@@ -141,15 +141,37 @@ def patch_beam_render_admission() -> None:
 def _completion_xargs_annotation():
     from typing import Annotated
 
-    from pydantic import AfterValidator
+    from pydantic import AfterValidator, WithJsonSchema
 
     return (
         Annotated[
             dict[str, str | int | float | list[Any] | None],
             AfterValidator(_upstream_values_except_excluded_sids),
+            WithJsonSchema(_completion_xargs_schema()),
         ]
         | None
     )
+
+
+@functools.cache
+def _completion_xargs_schema() -> dict[str, Any]:
+    """What a request may hold: only excluded_sids nests lists or takes null."""
+    from typing import Annotated
+
+    from pydantic import Field, TypeAdapter
+
+    from vllm_gr.config import MAX_EXCLUDED_SIDS_PER_PROMPT
+    from vllm_gr.config.models import CONSTRAINT_TABLE_MAX_DECODE_STEPS as SID_LENGTH
+    from vllm_gr.v1.beam.sid_exclusions import SID_TOKEN_LIMIT
+
+    token = Annotated[int, Field(ge=0, lt=SID_TOKEN_LIMIT)]
+    sid = Annotated[list[token], Field(min_length=SID_LENGTH, max_length=SID_LENGTH)]
+    prompt = Annotated[list[sid], Field(max_length=MAX_EXCLUDED_SIDS_PER_PROMPT)]
+    return {
+        "type": "object",
+        "properties": {"excluded_sids": TypeAdapter(list[prompt | None] | None).json_schema()},
+        "additionalProperties": _upstream_xargs_value().json_schema(),
+    }
 
 
 @functools.cache

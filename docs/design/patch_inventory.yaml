@@ -66,6 +66,7 @@ patches:
   - tests/e2e/test_onerec_scheduler_gpu.py::test_onerec_completion_batch_online
   - tests/entrypoints/openai/test_beam_search_dispatch.py
   - tests/entrypoints/openai/test_openai_beam_params.py::test_chat_refuses_excluded_sids
+  - tests/entrypoints/openai/test_openai_beam_params.py::test_completion_schema_describes_excluded_sids
   - tests/v1/engine/test_beam_admission_rejection_reporting.py::test_frontend_keeps_native_error_routing
   process_roles:
   - api_server
