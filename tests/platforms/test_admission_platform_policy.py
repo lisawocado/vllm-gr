@@ -121,7 +121,7 @@ def test_sid_exclusions_capability_is_a_bool_in_the_limits_snapshot() -> None:
 
 
 def test_no_platform_supports_sid_exclusions_yet(monkeypatch: pytest.MonkeyPatch) -> None:
-    from vllm_gr.platforms.npu.gr_platform import AscendGRPlatform
+    from vllm_gr.platforms.npu.gr.platform import AscendGRPlatform
 
     native = ModuleType("vllm_musa.platform")
     native.MUSAPlatform = type("MUSAPlatform", (), {})  # type: ignore[attr-defined]

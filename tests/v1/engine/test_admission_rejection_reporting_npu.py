@@ -15,7 +15,7 @@ from unittest.mock import Mock
 
 import pytest
 from vllm.sampling_params import SamplingParams
-from vllm.v1.engine import EngineCoreRequest, EngineCoreRequestType, FinishReason
+from vllm.v1.engine import EngineCoreRequest, FinishReason
 from vllm.v1.engine.core import EngineShutdownState
 
 from vllm_gr.config import (
@@ -37,15 +37,9 @@ from vllm_gr.v1.beam.batch_contracts import (
 )
 from vllm_gr.v1.engine.core import GREngineCore
 from vllm_gr.v1.engine.core_proc import GREngineCoreProc
-from vllm_gr.v1.engine.wire import register_engine_core_request_types
+from vllm_gr.v1.engine.wire import GRRequestType
 
 REASON = "For fixed-width Prefill, candidate_width must equal beam_width"
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _register_gr_request_types() -> None:
-    # These tests bypass normal EngineCore startup, so initialize their wire ABI explicitly.
-    register_engine_core_request_types()
 
 
 def _config(
@@ -138,6 +132,7 @@ def _core(config: Any, *, inproc: bool = False) -> Any:
     core.shutdown_state = EngineShutdownState.RUNNING
     core.input_queue = Queue()
     if not inproc:
+        core.reject_new_requests = False
         core.output_queue = Queue()
     if config.device_config.device == "npu":
         core._gr_validate_platform_request = engine_request_validator(config)
@@ -156,6 +151,7 @@ def _core(config: Any, *, inproc: bool = False) -> Any:
                 sampling_params=request.sampling_params,
                 abort_immediately=False,
             ),
+            0,
         )
     )
     core.add_request = Mock()
@@ -170,10 +166,10 @@ def _dispatch(core: Any, request: BeamBatchRequest, path: str) -> None:
         core._deferred_inputs = deque()
         core.has_work = lambda: True
         core._reported_idle = False
-        core.input_queue.put_nowait((EngineCoreRequestType.SUBMIT_GR_SESSION, request))
+        core.input_queue.put_nowait((GRRequestType.SUBMIT_GR_SESSION, request))
         core._process_input_queue()
     else:
-        core._handle_client_request(EngineCoreRequestType.SUBMIT_GR_SESSION, request)
+        core._handle_client_request(GRRequestType.SUBMIT_GR_SESSION, request)
     assert core.input_queue.empty()
 
 
@@ -235,7 +231,7 @@ def test_inproc_npu_width_refusal_raises_admission_error() -> None:
 @pytest.mark.l1
 @pytest.mark.parametrize("catalog", [False, True])
 def test_native_dynamic_candidate_capacity(monkeypatch: pytest.MonkeyPatch, catalog: bool) -> None:
-    from vllm_gr.platforms.npu.gr_platform import AscendGRPlatform
+    from vllm_gr.platforms.npu.gr.platform import AscendGRPlatform
     from vllm_gr.v1.beam.admission import engine_request_validator
 
     config = _config(catalog=catalog, capacity=8)
@@ -393,7 +389,7 @@ pytestmark = pytest.mark.cpu_test
 def select_test_npu_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     # These host tests construct NPU configs without running platform discovery.
     import vllm_gr.platforms
-    from vllm_gr.platforms.npu.gr_platform import AscendGRPlatform
+    from vllm_gr.platforms.npu.gr.platform import AscendGRPlatform
 
     monkeypatch.setattr(
         vllm_gr.platforms, "get_current_gr_platform", lambda **kw: AscendGRPlatform()
