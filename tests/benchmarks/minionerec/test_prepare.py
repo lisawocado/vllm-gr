@@ -218,3 +218,28 @@ def test_work_model_exposes_only_the_checked_weights(
     assert not (model / "model.safetensors.index.json").exists()
     assert not (model / shard).exists()
     assert upstream.file_sha256(model / "model.safetensors") == pinned
+
+
+@pytest.mark.parametrize("case", ["changed_weights", "old_index"])  # type: ignore[misc]
+def test_rerun_checks_model_before_startup(
+    setup: dict[str, Path], monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from benchmarks.minionerec import run as runner
+    from tests.benchmarks.minionerec.test_run import install_fakes
+
+    assert run(setup) == 0
+    src, work = setup["ckpt"], setup["work"]
+    if case == "changed_weights":
+        (src / "model.safetensors").write_bytes(b"other weights")
+    else:
+        shard = "model-00001-of-00001.safetensors"
+        index = "model.safetensors.index.json"
+        (src / shard).write_bytes(b"old weights")
+        (src / index).write_text(json.dumps({"weight_map": {"embed.weight": shard}}))
+        for name in (index, shard):
+            (work / "model" / name).symlink_to(src / name)
+
+    engine = install_fakes(monkeypatch)
+    with pytest.raises((SystemExit, ValueError)):
+        runner.main(["--work", str(work), "--out-dir", str(work / "out")])
+    assert not engine.instances

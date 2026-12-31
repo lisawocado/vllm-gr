@@ -1,16 +1,26 @@
 # MiniOneRec accuracy recipe
 
-Prepares the public MiniOneRec Office and Industrial checkpoints for vLLM-GR's Constraint
-Table path: the model folder, the item catalog, the table and the prompts of both test splits.
+Runs the public MiniOneRec Office and Industrial checkpoints on vLLM-GR's Constraint Table
+path, over both Amazon test splits.
 
 ## Requirements
 
-- A CPU is enough for `prepare.py`.
+- A CPU is enough for `prepare.py` and `check_prompts.py`.
 - vLLM-GR installed from this checkout, with the vLLM version that
   `vllm_gr/platforms/compat.py` pins.
 - Disk for one checkpoint folder (`Office_ckpt` holds a `model.safetensors` of about
   3.6 GB), plus the MiniOneRec checkout. `prepare.py` links the checkpoint files rather
   than copying them.
+- For the prompt check: a second environment with MiniOneRec's pins
+  (no vLLM), because `check_prompts.py` imports MiniOneRec's own `data.py`. MiniOneRec's
+  pinned libraries are older than vLLM-GR's, so use a separate Python 3.12 environment:
+
+```bash
+uv venv --python 3.12 /path/to/venv-ref
+uv pip install --python /path/to/venv-ref/bin/python \
+  torch==2.6.0 transformers==4.57.1 tokenizers==0.22.1 accelerate==1.10.1 \
+  bitsandbytes==0.48.1 numpy==1.26.3 pandas==2.2.2 fire==0.7.1 tqdm==4.67.1
+```
 
 The pins live in `upstream.py`:
 
@@ -86,3 +96,49 @@ The work folder gets:
   token ids), whether `use_cache` was patched, the catalog report and the SHA-256 digests
   of the table, the tokenizer, `prompts.json`, the weights and the prepared copy of
   `model/config.json` after any `use_cache` change.
+
+## Prompt check
+
+The recipe builds its prompts itself, so check them against the ones MiniOneRec's
+`evaluate.py` feeds the model. `check_prompts.py` imports MiniOneRec's own `data.py`
+(`EvalSidDataset`), so run it with MiniOneRec's python, from the vLLM-GR repository root:
+
+```bash
+/path/to/venv-ref/bin/python -m benchmarks.minionerec.check_prompts \
+  --minionerec-dir /path/to/MiniOneRec --category Office_Products \
+  --prompts /path/to/work/Office_Products/prompts.json \
+  --tokenizer /path/to/work/Office_Products/model
+```
+
+It compares all rows and prints `OK: N of N prompts identical`, or the number of
+differing prompts and up to five rows, and exits 1.
+
+## Run
+
+```bash
+python -m benchmarks.minionerec.run --work /path/to/work/Office_Products --out-dir /path/to/out
+```
+
+`run.py` reads the work folder that `prepare` wrote and calls `GRLLM.beam_search`
+on the Constraint Table path (beam width 50, three steps). It needs a CUDA GPU with
+compute capability 8.0 or higher. It owns every engine setting. Flags: `--work` and
+`--out-dir` (required); `--limit N` runs the first N rows; `--batch-size` (default 8,
+1 to 8); `--enforce-eager`; `--max-model-len` (default 1024); `--gpu-memory-utilization`
+(default 0.8).
+
+Before starting the engine, `run.py` checks the prepared configuration against the
+digest in `prepare.json`. Rerun `prepare.py` for older work folders without this
+digest. If the configuration has changed, prepare a fresh work folder.
+
+It writes `predictions.json` and `run_meta.json`. In `predictions.json`, `output` and
+`predict` are as in MiniOneRec's `evaluate.py` output, and each row also has `row`, `ids`,
+`scores`, `invalid`, `unique` and `reordered`. The beams of a row are ranked by score
+(`cum_logprob`), highest first, keeping the engine's order for equal scores; `reordered`
+says whether that ranking differs from the order the engine returned them in.
+
+`run_meta.json` has the versions, GPU and driver, engine settings, UTC times, timings,
+`rows_reordered`, and the graph evidence. `graph_mode` is `eager`, `graphs enabled, replay
+not observed`, or `graphs, replay observed`; `graph_replay.replay_observed` says the last one
+as true or false. Replay counts as observed only when the engine's Beam graph dispatch
+counters (`get_gr_beam_graph_runtime_stats`) grew during the measured batches;
+`graph_replay.dispatch_deltas` lists the counters that changed.

@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-GR project
 
-"""Checks of the prepared inputs."""
+"""Beam settings and checks of the prepared inputs.
+
+Nothing here imports PyTorch or vLLM-GR, so code that runs without them can use it.
+"""
 
 import hashlib
 import json
@@ -10,6 +13,9 @@ from pathlib import Path
 from typing import Any
 
 from benchmarks.minionerec import upstream
+
+BEAM_WIDTH = 50
+DECODE_STEPS = 3
 
 
 def check_model(model_dir: Path, prepared: Mapping[str, Any]) -> None:
@@ -53,3 +59,34 @@ def check_model(model_dir: Path, prepared: Mapping[str, Any]) -> None:
             f"{weights_path} has SHA-256 {digest}: not the pinned"
             f" {upstream.HF_REPO}@{upstream.HF_REVISION} weights"
         )
+
+
+def load_prompts(prompts_path: Path, prepared: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Read ``prompts.json`` once, verify its digest against ``prepare.json``, and check row IDs."""
+    raw = prompts_path.read_bytes()
+    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+    digests = prepared.get("digests")
+    expected = digests.get("prompts") if isinstance(digests, Mapping) else None
+    if not isinstance(expected, str) or digest != expected:
+        raise SystemExit(
+            f"{prompts_path} digest {digest} does not match prepare.json ({expected!r})"
+        )
+    document = json.loads(raw)
+    if not isinstance(document, Mapping) or document.get("category") != prepared.get("category"):
+        category = document.get("category") if isinstance(document, Mapping) else None
+        raise SystemExit(
+            f"{prompts_path} category {category!r} does not match"
+            f" prepare.json ({prepared.get('category')!r})"
+        )
+    rows = document.get("rows")
+    if not isinstance(rows, list) or not rows:
+        raise SystemExit(f"{prompts_path} must hold a non-empty 'rows' list")
+    if "rows" in prepared and (type(prepared["rows"]) is not int or len(rows) != prepared["rows"]):
+        raise SystemExit(
+            f"{prompts_path} has {len(rows)} rows, expected {prepared['rows']!r} from prepare.json"
+        )
+    for i, entry in enumerate(rows):
+        row_id = entry.get("row") if isinstance(entry, Mapping) else None
+        if type(row_id) is not int or row_id != i:
+            raise SystemExit(f"{prompts_path} entry {i} has row {row_id!r}, expected {i}")
+    return rows
