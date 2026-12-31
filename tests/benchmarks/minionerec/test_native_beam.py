@@ -12,13 +12,13 @@ from typing import Any
 import pytest
 from vllm.sampling_params import BeamSearchParams
 
-from benchmarks.minionerec import native_beam, run
+from benchmarks.minionerec import native_beam, run, upstream
+from tests.benchmarks.minionerec.test_run import TARGET, WEIGHTS_SHA256, make_work
 
 pytestmark = [pytest.mark.cpu_test, pytest.mark.l1]
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 VOCAB = {10: "<a_1>", 11: "<b_2>", 12: "<c_3>", 13: "Amazon", 14: "Basics", 15: "\n"}
-TARGET = "<a_1><b_2><c_3>"
 
 
 class FakeTokenizer:
@@ -53,16 +53,6 @@ class FakeLLM:
         ]
 
 
-def make_work(tmp_path: Path, n_rows: int) -> Path:
-    work = tmp_path / "work"
-    (work / "catalog").mkdir(parents=True)
-    (work / "prepare.json").write_text(json.dumps({"category": "Office_Products"}))
-    rows = [{"row": i, "prompt_ids": [1] * (i + 2), "target": TARGET} for i in range(n_rows)]
-    (work / "prompts.json").write_text(json.dumps({"category": "Office_Products", "rows": rows}))
-    (work / "catalog" / "catalog.json").write_text(json.dumps([["<a_1>", "<b_2>", "<c_3>"]]))
-    return work
-
-
 def fake_gpu_name(device: int) -> str:
     assert FakeLLM.instances, "CUDA initialised before the engine started"
     return "NVIDIA L4"
@@ -70,6 +60,7 @@ def fake_gpu_name(device: int) -> str:
 
 def install_fakes(monkeypatch: pytest.MonkeyPatch) -> type[FakeLLM]:
     FakeLLM.instances = []
+    monkeypatch.setitem(upstream.WEIGHTS_SHA256, "Office_Products", WEIGHTS_SHA256)
     monkeypatch.setenv("VLLM_PLUGINS", "unchanged")  # restored after the test
     monkeypatch.setattr(native_beam, "vllm_gr_modules", lambda: [])  # pytest has loaded vllm_gr
     monkeypatch.setattr("vllm.LLM", FakeLLM)
@@ -133,6 +124,36 @@ def test_main_limit_and_argument_guards(tmp_path: Path, monkeypatch: pytest.Monk
     (llm,) = fake_vllm.instances
     assert llm.calls == [["warmup0"], ["row0", "row1", "row2"]]
     assert len(json.loads((out / "predictions.json").read_text())) == 3
+
+
+def test_main_refuses_changed_inputs_before_the_engine_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_vllm = install_fakes(monkeypatch)
+    work = make_work(tmp_path, 2)
+    # The change is in the second row and --limit reads the first: the whole file counts.
+    argv = ["--work", str(work), "--out-dir", str(tmp_path / "out"), "--limit", "1"]
+    prompts, manifest = work / "prompts.json", work / "prepare.json"
+    original, prepared = prompts.read_text(), json.loads(manifest.read_text())
+
+    document = json.loads(original)
+    document["rows"][1]["prompt_ids"][0] = 9
+    prompts.write_text(json.dumps(document))
+    with pytest.raises(SystemExit, match="prompts.json digest .* does not match prepare.json"):
+        native_beam.main(argv)
+
+    document = json.loads(original)
+    document["rows"][1]["row"] = 999
+    prompts.write_text(json.dumps(document))
+    prepared["digests"]["prompts"] = "sha256:" + upstream.file_sha256(prompts)
+    manifest.write_text(json.dumps(prepared))
+    with pytest.raises(SystemExit, match="entry 1 has row 999, expected 1"):
+        native_beam.main(argv)
+
+    (work / "model" / "model.safetensors").write_bytes(b"other weights")
+    with pytest.raises(SystemExit, match="model.safetensors digest .* does not match"):
+        native_beam.main(argv)
+    assert not fake_vllm.instances
 
 
 def test_main_stops_when_vllm_gr_was_loaded(

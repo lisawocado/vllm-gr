@@ -249,8 +249,9 @@ The baseline runs the same prompts with no catalog constraint, on vLLM-GR
 with the same checkpoint, beam width 50, three steps, temperature 0, `ignore_eos` and no
 length penalty. `native_beam.py` runs in the vLLM-GR environment, so both sides use the same
 vLLM. It sets `VLLM_PLUGINS` to an empty string before vLLM loads, so vLLM loads no plugin,
-vLLM-GR's included, and it stops if a vLLM-GR module was loaded anyway. `run_recipe.sh`
-runs both with `UNCONSTRAINED=1`; by hand, from the repository root:
+vLLM-GR's included, and it stops if a vLLM-GR module was loaded anyway. Like `run.py`, it
+checks the model folder and `prompts.json` against `prepare.json` before the engine starts.
+`run_recipe.sh` runs both with `UNCONSTRAINED=1`; by hand, from the repository root:
 
 ```bash
 UNC="$WORKDIR/out/$CATEGORY/unconstrained"

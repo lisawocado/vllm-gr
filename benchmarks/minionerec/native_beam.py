@@ -25,7 +25,9 @@ from benchmarks.baseline import write_json
 from benchmarks.minionerec.common import (
     BEAM_WIDTH,
     DECODE_STEPS,
+    check_model,
     gpu_info,
+    load_prompts,
     row_record,
     utc_now,
 )
@@ -84,7 +86,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     work = args.work.resolve()
     prepared = json.loads((work / "prepare.json").read_text(encoding="utf-8"))
-    rows = json.loads((work / "prompts.json").read_text(encoding="utf-8"))["rows"][: args.limit]
+    check_model(work / "model", prepared)
+    rows = load_prompts(work / "prompts.json", prepared)[: args.limit]
     prompts = [r["prompt_ids"] for r in rows]
     if max(map(len, prompts)) + DECODE_STEPS > args.max_model_len:
         raise SystemExit(f"longest prompt {max(map(len, prompts))} does not fit --max-model-len")
