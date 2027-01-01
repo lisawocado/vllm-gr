@@ -47,6 +47,11 @@ WEIGHTS_SHA256 = {
     "Office_Products": "69cddd1c19244e6925fcdc073fb54622f1367f749e193949f9456592f6d437fd",
     "Industrial_and_Scientific": "57531f3d80db89634368829980fbf077938e55a2c5c3f028d943e31e0bf86b55",
 }
+# SHA-256 of the ``sha256sum`` listing of the other CHECKPOINT_FILES at HF_REVISION, in order.
+CONFIG_FILES_SHA256 = {
+    "Office_Products": "60fc44a84989d4962d36195c2c01f0d8b81002be99679dc99c804402726b8bcc",
+    "Industrial_and_Scientific": "4bd3f046985467b533117caa26ad252289c108280b79fc94f1f5f45e9daa6720",
+}
 _SID_RE = re.compile(r"^(<a_\d+>)(<b_\d+>)(<c_\d+>)$")
 
 
@@ -70,6 +75,13 @@ def checkpoint_patterns(category: str) -> list[str]:
 def file_sha256(path: Path) -> str:
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def config_files_sha256(checkpoint: Path) -> str:
+    """Digest the config and tokenizer files of a checkpoint folder for ``CONFIG_FILES_SHA256``."""
+    files = [checkpoint / name for name in CHECKPOINT_FILES if name != "model.safetensors"]
+    listing = "".join(f"{file_sha256(f)}  {f.name}\n" for f in files if f.is_file())
+    return hashlib.sha256(listing.encode()).hexdigest()
 
 
 class InfoRow(NamedTuple):

@@ -3,7 +3,7 @@
 
 """Prepare one MiniOneRec category for a vLLM-GR run (CPU only).
 
-Checks the weights against their pinned SHA-256, then writes ``model/`` (links to the
+Checks the checkpoint files against their pinned SHA-256, then writes ``model/`` (links to the
 checkpoint files and a patched ``config.json``), ``catalog/``,
 ``constraint_table.safetensors``, ``prompts.json`` and ``prepare.json`` into the work
 folder::
@@ -64,8 +64,13 @@ def link_checkpoint(src: Path, dst: Path) -> bool:
     return patched
 
 
-def check_weights(checkpoint: Path, category: str) -> str:
-    """Return the SHA-256 of ``model.safetensors``; exit unless it is the pinned file."""
+def check_checkpoint(checkpoint: Path, category: str) -> str:
+    """Return the SHA-256 of ``model.safetensors``; exit unless all files are the pinned ones."""
+    if upstream.config_files_sha256(checkpoint) != upstream.CONFIG_FILES_SHA256[category]:
+        raise SystemExit(
+            f"the config and tokenizer files in {checkpoint} are not the pinned"
+            f" {upstream.HF_REPO}@{upstream.HF_REVISION} files: download them again"
+        )
     digest = upstream.file_sha256(checkpoint / "model.safetensors")
     if digest != upstream.WEIGHTS_SHA256[category]:
         raise SystemExit(
@@ -92,7 +97,7 @@ def check_sid_tokens(tokenizer: Any, catalog: Sequence[Sequence[str]]) -> tuple[
 def prepare(minionerec_dir: Path, hf_dir: Path, category: str, work: Path) -> dict:
     upstream.check_checkout(minionerec_dir)
     checkpoint = upstream.checkpoint_dir(hf_dir, category)
-    weights = check_weights(checkpoint, category)
+    weights = check_checkpoint(checkpoint, category)
     patched = link_checkpoint(checkpoint, work / "model")
     report = convert(upstream.info_path(minionerec_dir, category), work / "catalog")
 
