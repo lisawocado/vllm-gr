@@ -60,6 +60,7 @@ def test_checkpoint_patterns_fetch_only_what_loading_needs() -> None:
     assert all(p.startswith("Industrial_ckpt/") and "*" not in p for p in patterns)
     assert not any(p.endswith((".pth", ".pt", ".bin", ".py")) for p in patterns)
     assert set(upstream.WEIGHTS_SHA256) == set(upstream.CATEGORIES)
+    assert set(upstream.CONFIG_FILES_SHA256) == set(upstream.CATEGORIES)
 
 
 def test_file_sha256_streams_the_file(tmp_path: Path) -> None:
