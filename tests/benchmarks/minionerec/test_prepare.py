@@ -23,6 +23,7 @@ CSV = (
     "u1,\"['<a_1><b_2><c_3>']\",<a_4><b_5><c_6>\n"
     "u2,\"['<a_4><b_5><c_6>', '<a_1><b_2><c_3>']\",<a_1><b_2><c_3>\n"
 )
+CONFIG = '{"use_cache": null, "hidden_act": "silu"}'
 
 
 class FakeTokenizer:
@@ -46,7 +47,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     upstream.eval_csv_path(mr, CATEGORY).write_text(CSV, encoding="utf-8")
     ckpt = upstream.checkpoint_dir(hf, CATEGORY)
     ckpt.mkdir(parents=True)
-    (ckpt / "config.json").write_text('{"use_cache": null, "x": 1}', encoding="utf-8")
+    (ckpt / "config.json").write_text(CONFIG, encoding="utf-8")
     (ckpt / "model.safetensors").write_bytes(b"weights")
 
     def fake_build(
@@ -57,6 +58,8 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
 
     monkeypatch.setattr(upstream, "check_checkout", lambda _: None)
     monkeypatch.setitem(upstream.WEIGHTS_SHA256, CATEGORY, hashlib.sha256(b"weights").hexdigest())
+    config_pin = upstream.config_files_sha256(ckpt)
+    monkeypatch.setitem(upstream.CONFIG_FILES_SHA256, CATEGORY, config_pin)
     monkeypatch.setattr(
         prepare, "AutoTokenizer", types.SimpleNamespace(from_pretrained=lambda _: FakeTokenizer())
     )
@@ -78,8 +81,9 @@ def test_prepare_writes_the_work_folder(setup: dict[str, Path]) -> None:
     work = setup["work"]
     assert (work / "model" / "model.safetensors").readlink() == setup["ckpt"] / "model.safetensors"
     assert not (work / "model" / "config.json").is_symlink()
-    assert json.loads((work / "model" / "config.json").read_text()) == {"use_cache": True, "x": 1}
-    assert (setup["ckpt"] / "config.json").read_text() == '{"use_cache": null, "x": 1}'
+    config = json.loads((work / "model" / "config.json").read_text())
+    assert config == {"use_cache": True, "hidden_act": "silu"}
+    assert (setup["ckpt"] / "config.json").read_text() == CONFIG
     assert (work / "constraint_table.safetensors").read_bytes() == b"table"
     assert json.loads((work / "catalog" / "catalog.json").read_text()) == [
         ["<a_1>", "<b_2>", "<c_3>"],
@@ -110,22 +114,14 @@ def test_prepare_writes_the_work_folder(setup: dict[str, Path]) -> None:
     }
 
 
-@pytest.mark.parametrize("change", ["hidden_act", "missing_digest"])  # type: ignore[misc]
-def test_reject_changed_model_config(setup: dict[str, Path], change: str) -> None:
-    (setup["ckpt"] / "config.json").write_text('{"use_cache": null, "hidden_act": "silu"}')
+def test_reject_changed_model_config(setup: dict[str, Path]) -> None:
     assert run(setup) == 0
-    work = setup["work"]
-    prepared = json.loads((work / "prepare.json").read_bytes())
-    model = work / "model"
+    model = setup["work"] / "model"
+    prepared = json.loads((setup["work"] / "prepare.json").read_bytes())
     check_model(model, prepared)
-
-    if change == "hidden_act":
-        config = model / "config.json"
-        data = json.loads(config.read_bytes())
-        data["hidden_act"] = "gelu"
-        config.write_text(json.dumps(data))
-    else:
-        del prepared["digests"]["config"]
+    with pytest.raises(SystemExit, match="config.json"):
+        check_model(model, {**prepared, "digests": {}})
+    (model / "config.json").write_text(CONFIG.replace("silu", "gelu"))
     with pytest.raises(SystemExit, match="config.json"):
         check_model(model, prepared)
 
@@ -167,15 +163,16 @@ def test_prepare_refuses_a_model_folder_it_did_not_write(
 
 def test_config_that_already_sets_use_cache_is_copied_unchanged(setup: dict[str, Path]) -> None:
     (setup["ckpt"] / "config.json").write_text('{"use_cache":false}', encoding="utf-8")
-    run(setup)
+    assert not prepare.link_checkpoint(setup["ckpt"], setup["work"] / "model")
     assert (setup["work"] / "model" / "config.json").read_text() == '{"use_cache":false}'
-    assert json.loads((setup["work"] / "prepare.json").read_text())["use_cache_patched"] is False
 
 
-def test_prepare_refuses_weights_other_than_the_pin(setup: dict[str, Path]) -> None:
-    (setup["ckpt"] / "model.safetensors").write_bytes(b"other weights")
+@pytest.mark.parametrize("name", ["model.safetensors", "config.json", "tokenizer.json"])  # type: ignore[misc]
+def test_prepare_refuses_files_other_than_the_pins(setup: dict[str, Path], name: str) -> None:
+    (setup["ckpt"] / name).write_text('{"use_cache": null, "hidden_act": "gelu"}')
     with pytest.raises(SystemExit, match="not the pinned"):
         run(setup)
+    assert not setup["work"].exists()
 
 
 def test_check_sid_tokens_returns_the_id_window() -> None:
@@ -196,25 +193,11 @@ def test_check_sid_tokens_rejects_split_token() -> None:
         prepare.check_sid_tokens(Splitting(), [["<a_1>", "<b_2>", "<c_3>"]])
 
 
-def test_work_model_exposes_only_the_checked_weights(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    checkpoint = tmp_path / "Office_ckpt"
-    checkpoint.mkdir()
-    (checkpoint / "config.json").write_text('{"use_cache": null}')
-    (checkpoint / "model.safetensors").write_bytes(b"pinned")
-    pinned = hashlib.sha256(b"pinned").hexdigest()
-    monkeypatch.setitem(upstream.WEIGHTS_SHA256, "Office_Products", pinned)
-
-    shard = "model-00001-of-00001.safetensors"
-    (checkpoint / shard).write_bytes(b"old")
-    (checkpoint / "model.safetensors.index.json").write_text(
-        json.dumps({"weight_map": {"embed.weight": shard}})
-    )
-    model = tmp_path / "work" / "model"
-    assert prepare.check_weights(checkpoint, "Office_Products") == pinned
-    prepare.link_checkpoint(checkpoint, model)
-
-    assert not (model / "model.safetensors.index.json").exists()
-    assert not (model / shard).exists()
-    assert upstream.file_sha256(model / "model.safetensors") == pinned
+def test_work_model_exposes_only_the_checked_weights(setup: dict[str, Path]) -> None:
+    shard, index = "model-00001-of-00001.safetensors", "model.safetensors.index.json"
+    (setup["ckpt"] / shard).write_bytes(b"old")
+    (setup["ckpt"] / index).write_text(json.dumps({"weight_map": {"embed.weight": shard}}))
+    assert run(setup) == 0
+    model = setup["work"] / "model"
+    assert {p.name for p in model.iterdir()} == {"config.json", "model.safetensors"}
+    assert (model / "model.safetensors").read_bytes() == b"weights"
