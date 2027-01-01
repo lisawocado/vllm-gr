@@ -30,10 +30,9 @@ The pins live in `upstream.py`:
   `365a03fc6601ed36abd69cc9a0a59025a3d31cdc`
 
 Categories are `Office_Products` (checkpoint folder `Office_ckpt`) and
-`Industrial_and_Scientific` (`Industrial_ckpt`). `upstream.py` also pins the SHA-256 of
-each `model.safetensors`, and lists the files a checkpoint folder needs to load; the
-folders' training leftovers (RNG states, scheduler, trainer state, a DeepSpeed script)
-are not downloaded.
+`Industrial_and_Scientific` (`Industrial_ckpt`). `upstream.py` also lists the files a
+checkpoint folder needs to load and pins their SHA-256; the folders' training leftovers
+(RNG states, scheduler, trainer state, a DeepSpeed script) are not downloaded.
 
 ## convert_catalog.py
 
@@ -67,10 +66,10 @@ an error naming the file and line.
 ## Prepare
 
 `prepare.py` needs no GPU. It exits unless the MiniOneRec checkout is at the pin with no
-changed tracked file and `model.safetensors` has the pinned SHA-256. It then links the
-checkpoint files into the work folder, converts the item info file into the catalog,
-checks every SID token is one vocabulary entry, builds the Constraint Table and writes the
-prompt token ids of every test row.
+changed tracked file and the weights, config and tokenizer files have the pinned SHA-256.
+It then links the checkpoint files into the work folder, converts the item info file into
+the catalog, checks every SID token is one vocabulary entry, builds the Constraint Table
+and writes the prompt token ids of every test row.
 
 ```bash
 python -m benchmarks.minionerec.prepare \
